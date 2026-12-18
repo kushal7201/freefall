@@ -1,0 +1,92 @@
+{
+  "about": "What the panel suggests and what 'What can I say?' lists. Keep it in step with the commands the brain and the engine know (tests/test_help_phrases.py checks each one). 'instant': works without a model. A chip with 'fill' puts that in the field instead of sending.",
+  "chips": [
+    { "text": "open Notepad" },
+    { "text": "turn on dark mode" },
+    { "text": "what is on my screen?" },
+    { "text": "play \u2026", "fill": "play " },
+    { "text": "summarize this" }
+  ],
+  "groups": [
+    {
+      "title": "Open apps, folders and sites", "icon": "window", "instant": true,
+      "say": ["open Notepad", "open Downloads", "open github.com", "open Settings", "switch to Chrome"]
+    },
+    {
+      "title": "Change Windows settings", "icon": "apps", "instant": true,
+      "note": "By the name of the setting. It opens the page and turns the switch for you.",
+      "say": ["turn on dark mode", "turn on night light", "turn off Bluetooth", "open display settings", "check for updates"]
+    },
+    {
+      "title": "Write for me", "icon": "keyboard",
+      "note": "The model writes the text and Freefall types it.",
+      "say": ["write a short thank you note in Notepad", "write a packing list in a new document", "write an email to my team about Friday's meeting"]
+    },
+    {
+      "title": "Type and dictate", "icon": "keyboard", "instant": true,
+      "note": "Into the app you are in. After \u201cdictate\u201d, everything you say is typed until \u201cstop dictating\u201d.",
+      "say": ["type \"see you at five\"", "dictate", "press ctrl+s", "undo", "select all", "copy that", "paste"]
+    },
+    {
+      "title": "Files", "icon": "page", "instant": true,
+      "say": ["save this as meeting notes on the desktop", "make a new folder called Trips in Documents", "rename this file to budget"]
+    },
+    {
+      "title": "Search the web", "icon": "globe", "instant": true,
+      "say": ["search the web for train times to Delhi", "search YouTube for piano practice", "google how tall is Mount Everest"]
+    },
+    {
+      "title": "Music and video", "icon": "music", "instant": true,
+      "say": ["play lofi beats on YouTube", "play", "pause", "next song", "previous song"]
+    },
+    {
+      "title": "Messages", "icon": "text", "instant": true,
+      "note": "In WhatsApp, Telegram and others with a Windows app. It asks before it sends.",
+      "say": ["tell Anna I will be ten minutes late on WhatsApp", "reply that I am on my way"]
+    },
+    {
+      "title": "Ask anything", "icon": "bulb",
+      "note": "Answered by the model on this computer. Check facts that matter.",
+      "say": ["why is the sky blue?", "give me three ideas for dinner", "what is 15% of 240?", "convert 5 miles to km"]
+    },
+    {
+      "title": "Work on text", "icon": "text",
+      "note": "Select the text first, or have it on the screen. Insert types the answer where you were.",
+      "say": ["summarize this", "fix the grammar", "make this shorter", "make this more formal", "translate this to Hindi", "explain this in simple words"]
+    },
+    {
+      "title": "Ask about the screen", "icon": "eye",
+      "say": ["what is on my screen?", "what does this error mean?", "show me where to change the wallpaper"]
+    },
+    {
+      "title": "Press what you see", "icon": "bulb", "instant": true,
+      "note": "Say the name of a button, a link or a menu. It asks before it sends, deletes or pays.",
+      "say": ["click Subscribe", "search this page for prices", "reject all cookies"]
+    },
+    {
+      "title": "Windows on the screen", "icon": "apps", "instant": true,
+      "say": ["minimize this window", "maximize this window", "snap this window left", "close this window", "show the desktop"]
+    },
+    {
+      "title": "Volume and brightness", "icon": "speaker", "instant": true,
+      "say": ["volume up", "set the volume to 30", "mute", "brightness down", "set the brightness to 60"]
+    },
+    {
+      "title": "Timers and alarms", "icon": "clock", "instant": true,
+      "say": ["set a timer for 5 minutes", "set a 20 minute timer for the oven", "wake me up at 6:30", "remind me at 5 pm to call mom", "cancel the timer"]
+    },
+    {
+      "title": "Scroll and browse", "icon": "page", "instant": true,
+      "say": ["scroll down", "scroll up two pages", "next tab", "new tab", "go back", "reload", "zoom in", "find on this page"]
+    },
+    {
+      "title": "This computer", "icon": "camera", "instant": true,
+      "say": ["take a screenshot", "take a screenshot of this window", "how much battery is left", "lock the computer", "what time is it"]
+    },
+    {
+      "title": "Stop, or do it again", "icon": "stop", "instant": true,
+      "note": "Esc twice stops everything too, from any app.",
+      "say": ["stop", "cancel", "do it again"]
+    }
+  ]
+}

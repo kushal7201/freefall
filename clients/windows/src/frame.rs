@@ -1,7 +1,7 @@
 //! Captured pixels to the frame that is sent, pure: D3D11 readback rows to a
 //! packed BGRA image, the full-screen crop, the Private-mode composite (only
-//! the target's own window captures on black, nothing else), downscaling,
-//! and the 24-bit BGR rows the JPEG encoder takes.
+//! the target's own window captures on black, nothing else), password fields
+//! blacked out, downscaling, and the 24-bit BGR rows the JPEG encoder takes.
 
 /// Packed 8-bit BGRA, `width * 4` bytes per row.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +56,30 @@ impl Bgra {
         Ok(Bgra { width, height, data })
     }
 
+    /// [`Bgra::from_rows`] over an earlier picture. Returns whether anything
+    /// is different: Windows also sends a frame when only the pointer blinked
+    /// or a window drew the same thing again, and an unchanged picture need
+    /// not be encoded twice.
+    pub fn refill(&mut self, width: u32, height: u32, row_pitch: usize, src: &[u8]) -> Result<bool, String> {
+        let row = width as usize * 4;
+        if (self.width, self.height) != (width, height) || self.data.is_empty() {
+            *self = Bgra::from_rows(width, height, row_pitch, src)?;
+            return Ok(true);
+        }
+        if row_pitch < row || src.len() < row_pitch * (height as usize).saturating_sub(1) + row {
+            return Err("capture: short texture readback".into());
+        }
+        let mut changed = false;
+        for (old, new) in self.data.chunks_exact_mut(row).zip(src.chunks(row_pitch)) {
+            let new = &new[..row];
+            if old != new {
+                old.copy_from_slice(new);
+                changed = true;
+            }
+        }
+        Ok(changed)
+    }
+
     fn px(&self, x: u32, y: u32) -> &[u8] {
         let i = (y as usize * self.width as usize + x as usize) * 4;
         &self.data[i..i + 4]
@@ -85,6 +109,41 @@ pub fn crop(src: &Bgra, origin: [f64; 2], region: [f64; 4]) -> Result<Bgra, Stri
         height: h,
         data,
     })
+}
+
+/// Black out `hide` (global pixels) in `img`, whose top-left pixel is at
+/// global `origin`. Password fields go through here before a frame is scaled
+/// or encoded, so nothing of them is left to smear into a neighbour pixel.
+/// A pixel that is covered in part is covered. A rect that is not a number
+/// hides the whole picture: a password never shows because its place was odd.
+pub fn black_out(img: &mut Bgra, origin: [f64; 2], hide: &[[f64; 4]]) {
+    for r in hide {
+        let local = [r[0] - origin[0], r[1] - origin[1], r[2], r[3]];
+        let unknown = [local[0], local[1], local[0] + local[2], local[1] + local[3]]
+            .iter()
+            .any(|v| v.is_nan());
+        let area = match unknown {
+            true => Some([0, 0, img.width, img.height]),
+            false => clamp_rect(local, img.width, img.height),
+        };
+        let Some([x, y, w, h]) = area else { continue };
+        for row in y as usize..(y + h) as usize {
+            let start = (row * img.width as usize + x as usize) * 4;
+            for px in img.data[start..start + w as usize * 4].chunks_exact_mut(4) {
+                px.copy_from_slice(&[0, 0, 0, 255]);
+            }
+        }
+    }
+}
+
+/// A full-screen frame before scaling: the part of the monitor picture `src`
+/// (top-left at global `origin`) inside `region`, without what `hide` covers.
+pub fn full_screen(src: &Bgra, origin: [f64; 2], region: [f64; 4], hide: &[[f64; 4]]) -> Result<Bgra, String> {
+    let mut out = crop(src, origin, region)?;
+    // `crop` starts at a whole pixel inside the display.
+    let at = |i: usize| origin[i] + (region[i] - origin[i]).floor().max(0.0);
+    black_out(&mut out, [at(0), at(1)], hide);
+    Ok(out)
 }
 
 /// One captured window of the target: its pixels and where they sit
@@ -187,14 +246,69 @@ fn resize(src: Bgra, w: u32, h: u32) -> Bgra {
 pub fn to_bgr24(src: &Bgra) -> (u32, Vec<u8>) {
     let stride = (src.width as usize * 3).div_ceil(4) * 4;
     let mut out = vec![0u8; stride * src.height as usize];
-    for y in 0..src.height as usize {
-        for x in 0..src.width as usize {
-            let s = (y * src.width as usize + x) * 4;
-            let d = y * stride + x * 3;
-            out[d..d + 3].copy_from_slice(&src.data[s..s + 3]);
+    if src.width > 0 {
+        let rows = src.data.chunks_exact(src.width as usize * 4);
+        for (to, from) in out.chunks_exact_mut(stride).zip(rows) {
+            for (d, s) in to.chunks_exact_mut(3).zip(from.chunks_exact(4)) {
+                d.copy_from_slice(&s[..3]);
+            }
         }
     }
     (stride as u32, out)
+}
+
+/// A clipboard bitmap (CF_DIB): the header and 24-bit rows from the bottom
+/// up, the one layout every Windows app reads. No alpha, which some apps take
+/// for transparency.
+pub fn to_dib(src: &Bgra) -> Vec<u8> {
+    const HEADER: u32 = 40; // BITMAPINFOHEADER
+    let (stride, rows) = to_bgr24(src);
+    let mut out = Vec::with_capacity(HEADER as usize + rows.len());
+    for v in [HEADER, src.width, src.height] {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    for v in [1u16, 24] {
+        out.extend_from_slice(&v.to_le_bytes()); // planes, bits per pixel
+    }
+    for v in [0, rows.len() as u32, 0, 0, 0, 0] {
+        out.extend_from_slice(&v.to_le_bytes()); // uncompressed, size, no resolution, no palette
+    }
+    for row in rows.chunks_exact(stride.max(1) as usize).rev() {
+        out.extend_from_slice(row);
+    }
+    out
+}
+
+/// What keeps the desktop out of reach for now.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Desk {
+    /// The user locked the computer.
+    pub locked: bool,
+    /// Another desktop has the screen: a security prompt, the sign-in
+    /// screen, or a remote session nobody is connected to.
+    pub away: bool,
+    /// The screen is switched off.
+    pub dark: bool,
+}
+
+/// How an error starts that passes by itself: the next frame is worth asking
+/// for, nothing has to be started again.
+pub const PAUSED: &str = "capture_paused";
+
+/// Why there is no frame to take right now, or None. Asked before every
+/// frame: the capture itself would go on handing out the last picture from
+/// before.
+pub fn paused(d: Desk) -> Option<String> {
+    let why = if d.locked {
+        "The computer is locked"
+    } else if d.away {
+        "Windows shows a security prompt or the sign-in screen, which no app can see"
+    } else if d.dark {
+        "The screen is off"
+    } else {
+        return None;
+    };
+    Some(format!("{PAUSED}: {why}"))
 }
 
 /// Why Windows.Graphics.Capture cannot start, or None when it can (public
@@ -411,6 +525,117 @@ mod tests {
         let c = crop(&d, [-4.0, 0.0], [-1.0, 1.0, 1.0, 1.0]).unwrap();
         assert_eq!((c.width, c.height, c.data[0]), (1, 1, 77));
         assert!(crop(&d, [0.0, 0.0], [10.0, 10.0, 5.0, 5.0]).is_err());
+    }
+
+    /// Which pixels are black, one character each.
+    fn black(img: &Bgra) -> Vec<String> {
+        img.data
+            .chunks(img.width as usize * 4)
+            .map(|row| {
+                let dark = |p: &[u8]| if p == [0, 0, 0, 255] { '#' } else { '.' };
+                row.chunks(4).map(dark).collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn password_fields_are_black_whatever_part_of_a_pixel_they_cover() {
+        let grey = || solid(6, 4, [90, 90, 90]);
+        let mut img = grey();
+        black_out(&mut img, [100.0, 50.0], &[[101.0, 51.0, 2.0, 1.0]]);
+        assert_eq!(black(&img), ["......", ".##...", "......", "......"]);
+        let mut img = grey();
+        black_out(&mut img, [100.0, 50.0], &[[101.9, 51.2, 1.2, 0.5]]);
+        assert_eq!(
+            black(&img),
+            ["......", ".###..", "......", "......"],
+            "touched is covered"
+        );
+        // Past an edge, outside, empty, and a monitor left of the primary one.
+        let mut img = grey();
+        black_out(
+            &mut img,
+            [-6.0, 0.0],
+            &[[-8.0, 3.0, 4.0, 9.0], [0.0, 0.0, 5.0, 5.0], [-3.0, 1.0, 0.0, 0.0]],
+        );
+        assert_eq!(black(&img), ["......", "......", "......", "##...."]);
+        // A place that is not known hides everything; endless sides only reach the edge.
+        for odd in [[f64::NAN, 1.0, 2.0, 2.0], [f64::NEG_INFINITY, 1.0, f64::INFINITY, 2.0]] {
+            let mut img = grey();
+            black_out(&mut img, [0.0, 0.0], &[odd]);
+            assert_eq!(img, Bgra::black(6, 4));
+        }
+        let mut img = grey();
+        black_out(&mut img, [0.0, 0.0], &[[1.0, 2.0, f64::INFINITY, 1.0]]);
+        assert_eq!(black(&img), ["......", "......", ".#####", "......"]);
+    }
+
+    #[test]
+    fn a_full_screen_frame_hides_fields_where_the_crop_put_them() {
+        let screen = solid(8, 4, [90, 90, 90]);
+        let hide = [[-5.0, 1.0, 2.0, 2.0]];
+        let whole = full_screen(&screen, [-8.0, 0.0], [-8.0, 0.0, 8.0, 4.0], &hide).unwrap();
+        assert_eq!(black(&whole), ["........", "...##...", "...##...", "........"]);
+        let part = full_screen(&screen, [-8.0, 0.0], [-5.5, 1.0, 4.0, 2.0], &hide).unwrap();
+        assert_eq!(
+            black(&part),
+            [".##..", ".##.."],
+            "the crop starts at the whole pixel -6"
+        );
+        assert_eq!(screen, solid(8, 4, [90, 90, 90]), "the kept picture is not touched");
+        // Before scaling: no grey from the field, and none of its content, is left at its edge.
+        let mut wide = solid(4, 1, [200, 200, 200]);
+        wide.data[4..8].copy_from_slice(&[10, 250, 10, 255]);
+        let masked = full_screen(&wide, [0.0, 0.0], [0.0, 0.0, 4.0, 1.0], &[[1.0, 0.0, 1.0, 1.0]]).unwrap();
+        assert_eq!(downscale(masked, 2).data[..3], [100, 100, 100]);
+    }
+
+    #[test]
+    fn a_readback_knows_whether_the_picture_changed() {
+        let mut rows = vec![7u8; 2 * 16];
+        let mut img = Bgra::from_rows(2, 2, 16, &rows).unwrap();
+        rows[12] = 99; // padding between the rows
+        assert_eq!(img.refill(2, 2, 16, &rows), Ok(false), "padding is not the picture");
+        rows[20] = 8; // the second pixel of the second row
+        assert_eq!(img.refill(2, 2, 16, &rows), Ok(true));
+        assert_eq!(img, Bgra::from_rows(2, 2, 16, &rows).unwrap());
+        assert_eq!(img.refill(1, 2, 16, &rows), Ok(true), "another size");
+        assert_eq!((img.width, img.data.len()), (1, 8));
+        assert!(img.refill(1, 2, 16, &rows[..10]).is_err());
+        assert!(img.refill(1, 2, 2, &rows).is_err());
+    }
+
+    #[test]
+    fn the_clipboard_bitmap_is_upside_down_with_padded_rows() {
+        let mut img = solid(1, 2, [1, 2, 3]);
+        img.data[4..7].copy_from_slice(&[4, 5, 6]);
+        let dib = to_dib(&img);
+        assert_eq!(dib.len(), 40 + 8);
+        assert_eq!(dib[..16], [40, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 1, 0, 24, 0]);
+        assert_eq!(dib[20..24], [8, 0, 0, 0]);
+        assert_eq!(dib[40..], [4, 5, 6, 0, 1, 2, 3, 0]);
+    }
+
+    #[test]
+    fn a_pause_says_why_and_that_it_passes() {
+        assert_eq!(paused(Desk::default()), None);
+        let why = |d| paused(d).unwrap();
+        let locked = Desk {
+            locked: true,
+            away: true,
+            ..Default::default()
+        };
+        assert_eq!(why(locked), "capture_paused: The computer is locked");
+        let prompt = Desk {
+            away: true,
+            ..Default::default()
+        };
+        assert!(why(prompt).contains("security prompt"));
+        let dark = Desk {
+            dark: true,
+            ..Default::default()
+        };
+        assert!(why(dark).starts_with(PAUSED) && why(dark).contains("off"));
     }
 
     #[test]

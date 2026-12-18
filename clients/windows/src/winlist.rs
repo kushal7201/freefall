@@ -53,6 +53,19 @@ pub struct RawWindow {
     /// The window's own process image is ApplicationFrameHost.exe (read only
     /// for windows of FRAME_HOST_CLASS).
     pub frame_host: bool,
+    /// It has a title.
+    pub titled: bool,
+    /// A caption, a border to resize it by or a minimize box: an ordinary
+    /// window, not a splash screen, a menu or an overlay.
+    pub framed: bool,
+    /// WS_EX_TOPMOST: always above ordinary windows.
+    pub topmost: bool,
+    /// WS_EX_NOACTIVATE without WS_EX_APPWINDOW: it never takes the keyboard
+    /// (on-screen keyboards, overlays).
+    pub passive: bool,
+    /// Clicks go through it to the window below (WS_EX_LAYERED and
+    /// WS_EX_TRANSPARENT).
+    pub through: bool,
 }
 
 /// The frame every Store (UWP) app is drawn in. It belongs to
@@ -126,7 +139,40 @@ pub fn owner(w: &RawWindow) -> (u32, isize) {
     (w.pid, w.hwnd)
 }
 
+/// What explorer.exe shows that is an app to a person: folder windows, its
+/// dialogs (Run, Properties) and the copy progress. Everything else it owns
+/// is the desktop, the taskbar and what pops up from them.
+const EXPLORER_CLASSES: [&str; 4] = ["CabinetWClass", "ExploreWClass", "#32770", "OperationStatusWindow"];
+
+/// The smallest side of a window a person can be in. Helpers keep visible
+/// windows of a pixel or none.
+const MIN_SIDE: i32 = 32;
+
 impl RawWindow {
+    /// Part of Windows itself: the desktop, the taskbar, Start, Search, input
+    /// panels. `shell`: the process that owns the desktop. A Store app is
+    /// seen through its frame, so a bare CoreWindow is never an app.
+    pub fn of_shell(&self, shell: u32) -> bool {
+        is_shell_window(&self.class)
+            || self.class == CORE_WINDOW_CLASS
+            || (self.pid == shell && !EXPLORER_CLASSES.contains(&self.class.as_str()))
+    }
+    /// A normal window of an app, minimized or not. Not a tooltip, a floating
+    /// palette, an overlay or a helper's window without a title.
+    pub fn is_app(&self, shell: u32) -> bool {
+        let [l, t, r, b] = self.bounds;
+        self.visible
+            && !self.cloaked
+            && !self.tool
+            && !self.passive
+            && (self.titled || self.framed)
+            && (self.iconic || (r - l >= MIN_SIDE && b - t >= MIN_SIDE))
+            && !self.of_shell(shell)
+    }
+    fn contains(&self, x: f64, y: f64) -> bool {
+        let [l, t, r, b] = self.bounds.map(f64::from);
+        (l..r).contains(&x) && (t..b).contains(&y)
+    }
     pub fn on_screen(&self) -> bool {
         self.visible
             && !self.cloaked
@@ -138,6 +184,82 @@ impl RawWindow {
         let [l, t, r, b] = self.bounds;
         [l as f64, t as f64, (r - l) as f64, (b - t) as f64]
     }
+}
+
+/// The apps with a window, as the index of each one's topmost window: those
+/// on screen first, in z-order, then those that are minimized. `app` answers
+/// which app a window belongs to, None for one that cannot be told.
+pub fn app_windows<T: PartialEq>(
+    raws: &[RawWindow],
+    shell: u32,
+    own: &[u32],
+    app: &dyn Fn(&RawWindow) -> Option<T>,
+) -> Vec<(usize, T)> {
+    let mut out: Vec<(usize, T)> = Vec::new();
+    for minimized in [false, true] {
+        for (i, w) in raws.iter().enumerate() {
+            if w.iconic == minimized
+                && w.is_app(shell)
+                && !belongs(w, own)
+                && let Some(a) = app(w)
+                && !out.iter().any(|(_, seen)| *seen == a)
+            {
+                out.push((i, a));
+            }
+        }
+    }
+    out
+}
+
+/// A window of one of these processes, a Store app's frame included.
+fn belongs(w: &RawWindow, pids: &[u32]) -> bool {
+    pids.contains(&w.pid) || pids.contains(&owner(w).0)
+}
+
+/// The window of the app the user is in: the foreground window's app, also
+/// while a menu or a dialog of it is in front. When the foreground is one of
+/// Freefall's own windows (`own`), the taskbar, Start or nothing, the topmost
+/// app on screen; one that always stays on top (a small player) only when
+/// there is no other. None when only the desktop is there.
+pub fn front_window(raws: &[RawWindow], foreground: isize, shell: u32, own: &[u32]) -> Option<usize> {
+    let usable = |w: &RawWindow| !belongs(w, own) && !w.iconic && w.is_app(shell);
+    if let Some(f) = raws.iter().find(|w| w.hwnd == foreground)
+        && !belongs(f, own)
+        && !f.of_shell(shell)
+    {
+        let app = owner(f).0;
+        if let Some(i) = raws.iter().position(|w| usable(w) && owner(w).0 == app) {
+            return Some(i);
+        }
+    }
+    // Show desktop lifts the desktop above every window without minimizing them.
+    let seen = |i: usize| {
+        let [l, t, r, b] = raws[i].bounds.map(f64::from);
+        !raws[..i].iter().any(|d| {
+            d.on_screen() && ["Progman", "WorkerW"].contains(&&*d.class) && d.contains((l + r) / 2.0, (t + b) / 2.0)
+        })
+    };
+    let on_screen = || (0..raws.len()).filter(|&i| usable(&raws[i]) && seen(i));
+    on_screen().find(|&i| !raws[i].topmost).or_else(|| on_screen().next())
+}
+
+/// The window of the app that is topmost at a point, Freefall's own windows
+/// (`own`) and windows that let clicks through left out. A menu or a tooltip
+/// belongs to its app. None over the desktop, the taskbar and Start.
+pub fn window_at(raws: &[RawWindow], x: f64, y: f64, shell: u32, own: &[u32]) -> Option<usize> {
+    let hit = raws
+        .iter()
+        .position(|w| w.on_screen() && !w.through && !belongs(w, own) && w.contains(x, y))?;
+    let w = &raws[hit];
+    if w.of_shell(shell) {
+        return None;
+    }
+    if w.is_app(shell) {
+        return Some(hit);
+    }
+    let app = owner(w).0;
+    raws.iter()
+        .position(|w| !w.iconic && w.is_app(shell) && owner(w).0 == app)
 }
 
 /// Visible windows (not cloaked, not minimized) with their owning app
@@ -848,5 +970,232 @@ mod layout_tests {
         assert_eq!(stale_monitor_keys(&old, &new), vec![-1, -2]);
         let shorter = vec![m(1, [0, 0, 100, 100])];
         assert_eq!(stale_monitor_keys(&old, &shorter), vec![-2]);
+    }
+}
+
+#[cfg(test)]
+mod app_tests {
+    use super::*;
+
+    const SHELL: u32 = 4;
+    const ME: u32 = 99;
+    const SCREEN: [i32; 4] = [0, 0, 1366, 768];
+
+    fn win(hwnd: isize, pid: u32, class: &str, bounds: [i32; 4]) -> RawWindow {
+        RawWindow {
+            hwnd,
+            pid,
+            class: class.into(),
+            bounds,
+            visible: true,
+            titled: true,
+            framed: true,
+            ..Default::default()
+        }
+    }
+
+    /// Topmost first: the taskbar, Freefall's panel and its overlay over the
+    /// whole screen, Notepad in front of a folder window and a browser, an
+    /// app that is minimized, and the desktop.
+    fn desk() -> Vec<RawWindow> {
+        let minimized = RawWindow {
+            iconic: true,
+            bounds: [-32000, -32000, -31840, -31972],
+            ..win(7, 30, "Editor", SCREEN)
+        };
+        let overlay = RawWindow {
+            titled: false,
+            framed: false,
+            topmost: true,
+            ..win(3, ME, "HwndWrapper", SCREEN)
+        };
+        let panel = win(2, ME, "HwndWrapper", [900, 60, 1300, 700]);
+        let taskbar = RawWindow {
+            titled: false,
+            tool: true,
+            topmost: true,
+            ..win(1, SHELL, "Shell_TrayWnd", [0, 728, 1366, 768])
+        };
+        vec![
+            taskbar,
+            RawWindow { topmost: true, ..panel },
+            overlay,
+            win(4, 10, "Notepad", [100, 100, 600, 500]),
+            win(5, SHELL, "CabinetWClass", [50, 50, 700, 600]),
+            win(6, 20, "Chrome_WidgetWin_1", [0, 0, 1366, 728]),
+            minimized,
+            win(8, 20, "Chrome_WidgetWin_1", [0, 0, 1366, 728]),
+            win(9, SHELL, "Progman", SCREEN),
+        ]
+    }
+
+    fn pids(raws: &[RawWindow], own: &[u32]) -> Vec<u32> {
+        let list = app_windows(raws, SHELL, own, &|w| Some(owner(w).0));
+        list.into_iter().map(|(_, pid)| pid).collect()
+    }
+
+    #[test]
+    fn apps_are_listed_once_topmost_first_and_minimized_last() {
+        assert_eq!(pids(&desk(), &[ME]), vec![10, SHELL, 20, 30]);
+        assert_eq!(
+            pids(&desk(), &[]),
+            vec![ME, 10, SHELL, 20, 30],
+            "another program's panel counts"
+        );
+        let known = app_windows(&desk(), SHELL, &[ME], &|w| (w.pid != 10).then_some(w.pid));
+        assert_eq!(known[0], (4, SHELL), "an app that cannot be told is left out");
+    }
+
+    #[test]
+    fn helpers_and_parts_of_windows_are_no_apps() {
+        let normal = win(1, 10, "Any", [0, 0, 400, 300]);
+        assert!(normal.is_app(SHELL));
+        assert!(
+            RawWindow {
+                titled: false,
+                ..normal.clone()
+            }
+            .is_app(SHELL),
+            "a framed window without a title"
+        );
+        let mut none = vec![
+            RawWindow {
+                visible: false,
+                ..normal.clone()
+            },
+            RawWindow {
+                cloaked: true,
+                ..normal.clone()
+            },
+            RawWindow {
+                tool: true,
+                ..normal.clone()
+            },
+            RawWindow {
+                passive: true,
+                ..normal.clone()
+            },
+            RawWindow {
+                titled: false,
+                framed: false,
+                ..normal.clone()
+            },
+            RawWindow {
+                bounds: [0, 0, 1, 1],
+                ..normal.clone()
+            },
+            win(1, 10, CORE_WINDOW_CLASS, SCREEN),
+            win(1, SHELL, "CabinetWClass", [5, 5, 5, 5]),
+        ];
+        for class in [
+            "Progman",
+            "WorkerW",
+            "Shell_TrayWnd",
+            "NotifyIconOverflowWindow",
+            "MultitaskingViewFrame",
+        ] {
+            none.push(win(1, SHELL, class, SCREEN));
+        }
+        for w in none {
+            assert!(!w.is_app(SHELL), "{w:?}");
+        }
+        for class in EXPLORER_CLASSES {
+            assert!(win(1, SHELL, class, [0, 0, 400, 300]).is_app(SHELL), "{class}");
+        }
+    }
+
+    #[test]
+    fn the_app_in_front_is_the_foreground_windows() {
+        let raws = desk();
+        let at = |foreground| front_window(&raws, foreground, SHELL, &[ME]).map(|i| raws[i].hwnd);
+        assert_eq!(at(4), Some(4));
+        assert_eq!(at(6), Some(6), "also when others lie over it");
+        assert_eq!(at(2), Some(4), "Freefall's panel: the app below it");
+        assert_eq!(at(1), Some(4), "the taskbar");
+        assert_eq!(at(0), Some(4), "nothing has the keyboard for a moment");
+        assert_eq!(at(7), Some(4), "a window that was just minimized");
+        assert_eq!(at(9), Some(4), "a click on the desktop while windows are open");
+        assert_eq!(at(5), Some(5), "a folder window, though the shell owns it");
+    }
+
+    #[test]
+    fn a_menu_or_dialog_in_front_is_its_app() {
+        let mut raws = desk();
+        let menu = RawWindow {
+            titled: false,
+            framed: false,
+            topmost: true,
+            ..win(40, 20, "#32768", [10, 10, 200, 300])
+        };
+        raws.insert(0, menu);
+        let front = front_window(&raws, 40, SHELL, &[ME]).unwrap();
+        assert_eq!(raws[front].hwnd, 6, "the browser's window, not its menu");
+        let pid_of_hit = window_at(&raws, 50.0, 50.0, SHELL, &[ME]).map(|i| raws[i].hwnd);
+        assert_eq!(pid_of_hit, Some(6));
+    }
+
+    #[test]
+    fn a_player_on_top_is_not_the_app_in_front_unless_it_is_the_only_one() {
+        let player = RawWindow {
+            topmost: true,
+            ..win(50, 60, "Player", [1000, 10, 1300, 200])
+        };
+        let mut raws = desk();
+        raws.insert(0, player);
+        let front = |raws: &[RawWindow], f| front_window(raws, f, SHELL, &[ME]).map(|i| raws[i].hwnd);
+        assert_eq!(front(&raws, 2), Some(4));
+        assert_eq!(front(&raws, 50), Some(50), "the user is in it");
+        raws.retain(|w| ![4, 5, 6, 8].contains(&w.hwnd));
+        assert_eq!(front(&raws, 2), Some(50));
+    }
+
+    #[test]
+    fn only_the_desktop_there_is_no_app() {
+        let mut raws = desk();
+        raws.retain(|w| [1, 2, 3, 7, 9].contains(&w.hwnd));
+        assert_eq!(front_window(&raws, 2, SHELL, &[ME]), None);
+        assert_eq!(front_window(&[], 0, SHELL, &[ME]), None);
+        // Show desktop: the desktop is above the windows, which stay as they are.
+        let mut raws = desk();
+        let desktop = raws.pop().unwrap();
+        raws.insert(3, desktop);
+        assert_eq!(front_window(&raws, 9, SHELL, &[ME]), None);
+    }
+
+    #[test]
+    fn a_point_is_in_the_topmost_window_below_freefalls_own() {
+        let raws = desk();
+        let at = |x, y| window_at(&raws, x, y, SHELL, &[ME]).map(|i| raws[i].hwnd);
+        assert_eq!(at(150.0, 150.0), Some(4), "through Freefall's overlay");
+        assert_eq!(at(60.0, 60.0), Some(5));
+        assert_eq!(at(1000.0, 100.0), Some(6), "through the panel");
+        assert_eq!(at(600.0, 110.0), Some(5), "the right edge is outside");
+        assert_eq!(at(10.0, 750.0), None, "the taskbar");
+        assert_eq!(at(-5.0, 10.0), None, "no window at all");
+        assert_eq!(at(f64::NAN, 10.0), None);
+        let mut raws = raws;
+        raws[3].through = true;
+        assert_eq!(
+            window_at(&raws, 150.0, 150.0, SHELL, &[ME]),
+            Some(4),
+            "clicks go through"
+        );
+        raws.retain(|w| [9].contains(&w.hwnd));
+        assert_eq!(window_at(&raws, 150.0, 150.0, SHELL, &[ME]), None, "the desktop");
+    }
+
+    #[test]
+    fn a_store_app_is_its_own_process_everywhere() {
+        let frame = RawWindow {
+            frame_host: true,
+            hosted: vec![(CORE_WINDOW_CLASS.into(), 42, 11)],
+            ..win(1, 500, FRAME_HOST_CLASS, [0, 0, 400, 300])
+        };
+        let raws = vec![frame, win(2, 10, "Notepad", [0, 0, 400, 300])];
+        assert_eq!(pids(&raws, &[]), vec![42, 10]);
+        assert_eq!(pids(&raws, &[42]), vec![10], "a Store app can be Freefall's own too");
+        assert_eq!(front_window(&raws, 1, SHELL, &[]), Some(0));
+        assert_eq!(window_at(&raws, 5.0, 5.0, SHELL, &[]), Some(0));
+        assert_eq!(window_at(&raws, 5.0, 5.0, SHELL, &[42]), Some(1));
     }
 }

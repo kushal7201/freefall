@@ -14,18 +14,36 @@
 //!   mode, never moving the pointer ([`background`]); SendInput tagged with
 //!   EVENT_TAG only in drive mode, refused while a modifier is held ([`keys`]).
 //! - user monitor: low-level keyboard and mouse hooks; Esc twice stops
-//!   everything, user input takes over ([`hooks`], `win::monitor`).
+//!   everything, user input takes over ([`hooks`], `win::monitor`). The same
+//!   hook is the talk, open and stop key of the app.
+//! - apps: what is open, what a name means and how to start it ([`apps`],
+//!   [`links`], [`settings`], [`opening`], `win::desktop`, `win::launch`).
+//! - the computer itself: volume, windows, screenshots, power ([`system`],
+//!   `win::system`).
+//!
+//! `freefall-windows.exe engine` is the other half of Freefall.exe, the app
+//! (clients/windows/app): the session above, the microphone, and the brain,
+//! Ollama and downloads ([`services`]), told what to do in JSON lines on
+//! stdin (`win::engine`, APP.md).
 //!
 //! Everything that decides something is OS-neutral and tested on any OS.
 //! The `win` module only calls the Windows APIs and is compiled on Windows
 //! (checked from a Mac with `make check-windows`).
 
+pub mod apps;
 pub mod background;
 pub mod brain;
 pub mod frame;
 pub mod hooks;
 pub mod keys;
+pub mod links;
+pub mod opening;
+pub mod services;
+pub mod settings;
+pub mod system;
 pub mod uia;
+pub mod uiread;
+pub mod uitext;
 pub mod winlist;
 
 #[cfg(windows)]
@@ -61,6 +79,10 @@ pub fn disclosure(a: &Args) -> String {
 /// Windows backends (Windows only).
 pub fn main() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Started by Freefall.exe, never by hand: it talks JSON, not text.
+    if args.first().is_some_and(|a| a == "engine") {
+        return engine();
+    }
     let a = match runner::parse_args(&args) {
         Ok(a) => a,
         Err(e) => {
@@ -78,6 +100,17 @@ pub fn main() -> i32 {
         run_real(&a, print)
     };
     runner::exit_code(result)
+}
+
+#[cfg(windows)]
+fn engine() -> i32 {
+    win::engine::main()
+}
+
+#[cfg(not(windows))]
+fn engine() -> i32 {
+    eprintln!("the app's engine runs on Windows only");
+    1
 }
 
 /// A real run, with the bundled brain started first when none listens

@@ -1,0 +1,15 @@
+{
+  "about": "Ollama models the app offers to download. The first one is the recommended one (the panel's Download button and the welcome page).",
+  "models": [
+    {
+      "name": "LiquidAI/lfm2.5-1.2b-instruct:q4_0",
+      "size": "695 MB",
+      "note": "Recommended. Fast on any laptop. Answers, writes and does everyday jobs."
+    },
+    {
+      "name": "qwen3-vl:4b-instruct",
+      "size": "3.3 GB",
+      "note": "Sees the screen and plans longer tasks. For a computer with a good graphics card."
+    }
+  ]
+}

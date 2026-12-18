@@ -8,6 +8,10 @@
 //! Linux AppImage's AppRun does. If the brain exits first, or never listens,
 //! the error carries the brain's own output.
 //!
+//! The app's engine starts the same brain its own way (`services/brain.rs`):
+//! watched while it runs, with the models and the keys picked in the app. What
+//! it is started with and what its end means is decided here too.
+//!
 //! OS-neutral: the tests stand a shell script in for the brain's Python.
 
 use std::io::{BufRead, BufReader, Read};
@@ -18,7 +22,11 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use freefall_client_core::owner::{self, Place};
+use freefall_client_core::app::services::{BrainSpec, Problem};
+use freefall_client_core::owner::{self, Listener, Place};
+use freefall_client_core::transport::{Incoming, Transport, WsTransport};
+
+use crate::services::environment::Environment;
 
 /// How long a brain may take to listen. Its first start can be slow while
 /// Windows scans the files; the Start menu entry waits as long.
@@ -56,6 +64,329 @@ pub fn command(python: &Path, addr: SocketAddr, token: &str) -> Command {
         // The brain reads it once and removes it from its environment.
         .env(owner::TOKEN_ENV, token);
     cmd
+}
+
+/// The same brain for the app: the planner, speech-to-text and language the
+/// user picked. `stt`: never empty, "off" for none. Values go as `--flag=value`
+/// so that one that starts with a dash stays a value.
+pub fn app_args(addr: SocketAddr, spec: &BrainSpec, stt: &str) -> Vec<String> {
+    // -I and -B as above. -u and utf8: the engine reads what the brain prints
+    // as it comes, and -I makes Python ignore the variables for both.
+    let flags = "-I -B -u -X utf8 -m freefall.cli serve --only-named-hosted";
+    let mut args: Vec<String> = flags.split(' ').map(String::from).collect();
+    args.push(format!("--host={}", addr.ip()));
+    args.push(format!("--port={}", addr.port()));
+    // As the Mac app: a model the user's config file names for the same
+    // service wins over the app's.
+    args.push(format!("--app-provider={}", spec.provider));
+    args.push(format!("--stt={stt}"));
+    // The brain refuses to start with a language it cannot read.
+    let code = spec.stt_language.split(['-', '_']).next().unwrap_or("");
+    if (2..=3).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_alphabetic()) {
+        args.push(format!("--stt-language={code}"));
+    }
+    args
+}
+
+/// The variable that holds a vendor's key, by the names a spec can start with
+/// (`config.py` DEFAULT_KEY_ENVS, `cli.py` _key_vendor).
+const KEYS: &[(&str, &[&str])] = &[
+    (
+        "OPENAI_API_KEY",
+        &[
+            "openai",
+            "openai-responses",
+            "openai-realtime",
+            "realtime",
+            "openai-decisions",
+            "decisions",
+        ],
+    ),
+    ("ANTHROPIC_API_KEY", &["anthropic", "claude"]),
+    (
+        "GEMINI_API_KEY",
+        &[
+            "gemini",
+            "google",
+            "gemini-live",
+            "gemini-duplex",
+            "gemini-computer-use",
+            "gemini-decision",
+        ],
+    ),
+    ("OPENROUTER_API_KEY", &["openrouter"]),
+    ("DEEPSEEK_API_KEY", &["deepseek"]),
+    ("AI_GATEWAY_API_KEY", &["vercel"]),
+    ("OPENAI_COMPATIBLE_API_KEY", &["openai-compatible"]),
+    ("DEEPGRAM_API_KEY", &["deepgram"]),
+    ("TYPESAFE_API_KEY", &["jev", "typesafe"]),
+    ("DASHSCOPE_API_KEY", &["dashscope", "qwen", "qwen-omni"]),
+];
+
+/// Every key the app may have saved.
+pub fn key_names() -> impl Iterator<Item = &'static str> {
+    KEYS.iter().map(|(name, _)| *name)
+}
+
+/// The key that `spec` (`vendor:model`, or the vendor alone) needs; None for
+/// what runs on this computer.
+pub fn key_name(spec: &str) -> Option<&'static str> {
+    let vendor = spec.split(':').next().unwrap_or("").trim().to_lowercase();
+    let (name, _) = KEYS.iter().find(|(_, vendors)| vendors.contains(&vendor.as_str()))?;
+    Some(name)
+}
+
+/// The keys the brain for `spec` gets, and no others: a key that is saved but
+/// not used stays in Credential Manager.
+pub fn keys_for(spec: &BrainSpec) -> Vec<&'static str> {
+    let mut names: Vec<&str> = Vec::new();
+    for name in [&spec.provider, &spec.stt, &spec.live]
+        .into_iter()
+        .filter_map(|s| key_name(s))
+    {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
+/// Whether a variable (its name in capitals) holds an API key: none of the
+/// user's own reaches a program the app starts.
+pub fn is_key(name: &str) -> bool {
+    name.ends_with("_API_KEY") || name == "FREEFALL_DEXTER_KEY"
+}
+
+/// The environment of the app's brain: the user's without API keys, plus
+/// `keys` (what Credential Manager held a moment ago), their names so that the
+/// brain can say what is missing, and the owner token.
+/// `ollama`: where Ollama listens, when the planner runs on it.
+pub fn app_environment(
+    mut env: Environment,
+    token: &str,
+    keys: Vec<(&'static str, String)>,
+    ollama: Option<SocketAddr>,
+) -> Environment {
+    env.remove(|name| is_key(name) || name == owner::TOKEN_ENV || name == owner::BRAIN_ENV);
+    let names: Vec<&str> = keys.iter().map(|(name, _)| *name).collect();
+    env.set("FREEFALL_APP_KEYS", names.join(","));
+    for (name, key) in keys {
+        env.set(name, key);
+    }
+    env.set("FREEFALL_EXIT_WITH_APP", "1");
+    env.set(owner::TOKEN_ENV, token);
+    if let Some(addr) = ollama
+        && env.get(OLLAMA_URL_ENV).is_none()
+    {
+        // Also for the usual port: the brain's own default says localhost,
+        // which Windows first looks for at ::1, a quarter of a second each time.
+        env.set(OLLAMA_URL_ENV, format!("http://{addr}/v1"));
+    }
+    env
+}
+
+const OLLAMA_URL_ENV: &str = "FREEFALL_OLLAMA_BASE_URL";
+
+/// What listens at `addr`, as [`owner::listener`], except that a brain which
+/// serves only the app that started it counts as another program: the one of
+/// another Windows user, or of an app that is just closing. It would refuse us.
+pub fn listener(addr: SocketAddr, timeout: Duration) -> Listener {
+    match owner::listener(addr, timeout) {
+        Listener::Freefall if serves_only_its_app(addr, timeout) => Listener::Other,
+        found => found,
+    }
+}
+
+/// Asks for a session that no brain grants (`modes` is no list). One that
+/// belongs to an app checks for the owner first and says so.
+fn serves_only_its_app(addr: SocketAddr, timeout: Duration) -> bool {
+    let Ok(mut ws) = WsTransport::connect(&owner::url(addr), timeout) else {
+        return false;
+    };
+    let ask = r#"{"type":"session.create","data":{"modes":""}}"#;
+    if ws.send_text(ask.into()).is_err() {
+        return false;
+    }
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        match ws.recv(Duration::from_millis(50)) {
+            Ok(Some(Incoming::Closed)) => {
+                return ws
+                    .close_reason()
+                    .is_some_and(|why| why.contains("only the app that started it"));
+            }
+            Ok(_) => {}
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
+/// Whether the brain's output says that its port was taken in the meantime.
+pub fn port_was_taken(output: &[String]) -> bool {
+    output
+        .iter()
+        .any(|l| l.starts_with("error: port ") && l.contains("already in use"))
+}
+
+const REINSTALL: &str = "Install Freefall again: your settings stay.";
+
+/// There is no bundled brain next to the client.
+pub fn not_installed() -> Problem {
+    Problem::new(
+        "Freefall's brain is missing",
+        format!("The part of Freefall that plans is not in its folder. {REINSTALL}"),
+        "retry",
+    )
+}
+
+/// Windows did not start the brain's Python: `error` is Windows' own number.
+pub fn why_not_started(error: u32, python: &Path) -> Problem {
+    match error {
+        2 | 3 => not_installed(),
+        // Access denied, a virus found, a policy, Smart App Control.
+        5 | 225 | 1260 | 4551 => blocked(python),
+        // Not enough memory, or the page file is too small.
+        8 | 14 | 1450 | 1455 => no_memory(),
+        // Not a program, or one for another kind of processor.
+        193 | 216 => damaged(),
+        _ => Problem::new(
+            "Freefall's brain did not start",
+            format!(
+                "Windows could not start Freefall's brain (error {error}). Try again. If it stays like this, {}",
+                lower(REINSTALL)
+            ),
+            "retry",
+        ),
+    }
+}
+
+/// Why the brain is gone, from its exit code and the lines it printed.
+/// `listened`: it answered before. `said`: the last of those lines that may be
+/// shown (never what the user asked).
+pub fn why_ended(code: u32, output: &[String], said: Option<&str>, listened: bool) -> Problem {
+    let has = |words: &str| output.iter().any(|l| l.contains(words));
+    // What Windows itself ends a program with (NTSTATUS).
+    match code {
+        0xC000_0135 => return no_runtime(),
+        0xC000_007B | 0xC000_0139 | 0xC000_0142 => return damaged(),
+        0xC000_0017 | 0xC000_012D => return no_memory(),
+        0xC000_0022 | 0xC0E9_0002 => return blocked(Path::new("Freefall")),
+        _ => {}
+    }
+    if has("Application Control policy has blocked") || has("blocked by group policy") {
+        return blocked(Path::new("Freefall"));
+    }
+    if has("DLL load failed") {
+        return no_runtime();
+    }
+    if has("ModuleNotFoundError") || has("No module named") || has("Fatal Python error") || has("SyntaxError") {
+        return damaged();
+    }
+    if has("MemoryError") || has("not enough memory") {
+        return no_memory();
+    }
+    if let Some(line) = output.iter().rev().find(|l| l.starts_with("error: cannot read config")) {
+        return Problem::new(
+            "The brain's config file has an error",
+            format!(
+                "{}. Correct that file or delete it, then try again.",
+                line["error: ".len()..].trim_end_matches('.')
+            ),
+            "retry",
+        );
+    }
+    let said = said
+        .map(|s| format!(" It said: {}.", s.trim_end_matches('.')))
+        .unwrap_or_default();
+    if listened {
+        Problem::new(
+            "Freefall's brain stopped",
+            format!(
+                "Freefall's brain stopped by itself (code {}).{said} Try again.",
+                code_text(code)
+            ),
+            "retry",
+        )
+    } else {
+        Problem::new(
+            "Freefall's brain did not start",
+            format!(
+                "Freefall's brain ended while it started (code {}).{said} Try again. If it stays like this, {}",
+                code_text(code),
+                lower(REINSTALL)
+            ),
+            "retry",
+        )
+    }
+}
+
+/// It runs and does not answer.
+pub fn too_slow(wait: Duration, said: Option<&str>) -> Problem {
+    let said = said
+        .map(|s| format!(" It said: {}.", s.trim_end_matches('.')))
+        .unwrap_or_default();
+    Problem::new(
+        "Freefall's brain did not answer",
+        format!(
+            "Freefall's brain started but did not answer within {} seconds.{said} Close some apps and try again: \
+             the first start takes the longest.",
+            wait.as_secs()
+        ),
+        "retry",
+    )
+}
+
+fn blocked(program: &Path) -> Problem {
+    Problem::new(
+        "Windows blocked Freefall's brain",
+        format!(
+            "Windows or an antivirus did not let Freefall's brain start. Allow {} there, then try again.",
+            program.display()
+        ),
+        "retry",
+    )
+}
+
+fn no_memory() -> Problem {
+    Problem::new(
+        "Not enough memory",
+        "Freefall's brain could not run because this PC is out of memory. Close some apps, then try again.",
+        "retry",
+    )
+}
+
+fn damaged() -> Problem {
+    Problem::new(
+        "Freefall's brain is damaged",
+        format!("Files of Freefall's brain are missing or damaged. {REINSTALL}"),
+        "retry",
+    )
+}
+
+fn no_runtime() -> Problem {
+    Problem::new(
+        "Visual C++ runtime missing",
+        "Freefall's brain needs the Microsoft Visual C++ runtime, and Windows did not find it. Install it from \
+         aka.ms/vs/17/release/vc_redist.x64.exe, then try again. If it is installed already, install Freefall again.",
+        "retry",
+    )
+}
+
+/// Windows' own codes are written in hexadecimal, a program's are not.
+fn code_text(code: u32) -> String {
+    if code >= 0x8000_0000 {
+        format!("{code:#X}")
+    } else {
+        code.to_string()
+    }
+}
+
+fn lower(sentence: &str) -> String {
+    let mut chars = sentence.chars();
+    chars
+        .next()
+        .map_or(String::new(), |c| c.to_lowercase().collect::<String>() + chars.as_str())
 }
 
 /// Whether something accepts connections at `addr`.
@@ -202,7 +533,7 @@ pub struct Ensured {
 }
 
 /// How long one probe of the brain port may take.
-const PROBE_WAIT: Duration = Duration::from_secs(1);
+pub const PROBE_WAIT: Duration = Duration::from_secs(1);
 
 /// Before a run. A launcher (the Start menu entry) that started a brain for
 /// `url` gave its token in the environment: while something listens there,
@@ -237,7 +568,7 @@ pub fn ensure_with(url: &str, exe: &Path, wait: Duration, launcher: Option<Strin
     let Some(python) = bundled_python(exe) else {
         return Ok(unverified());
     };
-    match owner::place(addr, &|a| owner::listener(a, PROBE_WAIT))? {
+    match owner::place(addr, &|a| listener(a, PROBE_WAIT))? {
         Place::Use(_) => Ok(unverified()),
         Place::Start { addr, moved } => {
             if let Some(note) = moved {
@@ -308,6 +639,163 @@ mod tests {
         assert!(envs.contains(&("FREEFALL_EXIT_WITH_APP".as_ref(), Some("1".as_ref()))));
         let token = "a".repeat(64);
         assert!(envs.contains(&("FREEFALL_OWNER_TOKEN".as_ref(), Some(token.as_ref()))));
+    }
+
+    fn spec(provider: &str, stt: &str, live: &str) -> BrainSpec {
+        BrainSpec {
+            provider: provider.into(),
+            stt: stt.into(),
+            live: live.into(),
+            ..BrainSpec::default()
+        }
+    }
+
+    #[test]
+    fn the_apps_brain_is_the_same_one_with_the_users_choices() {
+        let addr: SocketAddr = "127.0.0.1:8766".parse().unwrap();
+        let mut s = spec("ollama:qwen3-vl:4b-instruct", "", "local");
+        s.stt_language = "pt-BR".into();
+        assert_eq!(
+            app_args(addr, &s, "off").join(" "),
+            "-I -B -u -X utf8 -m freefall.cli serve --only-named-hosted --host=127.0.0.1 --port=8766 \
+             --app-provider=ollama:qwen3-vl:4b-instruct --stt=off --stt-language=pt"
+        );
+        for bad in ["", "x", "english", "--port", "1a"] {
+            s.stt_language = bad.into();
+            assert!(
+                !app_args(addr, &s, "off").iter().any(|a| a.contains("language")),
+                "{bad}"
+            );
+        }
+        // A value cannot become a flag.
+        let args = app_args(addr, &spec("--decider", "", ""), "--stt");
+        assert!(args.contains(&"--app-provider=--decider".into()) && args.contains(&"--stt=--stt".into()));
+    }
+
+    #[test]
+    fn only_the_keys_of_the_chosen_services_go_to_the_brain() {
+        assert_eq!(keys_for(&spec("ollama:x", "whisper:small", "local")), [""; 0]);
+        assert_eq!(keys_for(&spec("openrouter:a/b", "", "")), ["OPENROUTER_API_KEY"]);
+        assert_eq!(
+            keys_for(&spec(
+                "openai:gpt-6-luna",
+                "openai:gpt-4o-mini-transcribe",
+                "gemini-live:gemini-live-1"
+            )),
+            ["OPENAI_API_KEY", "GEMINI_API_KEY"]
+        );
+        assert_eq!(key_name("Anthropic"), Some("ANTHROPIC_API_KEY"));
+        assert_eq!(key_name("fake:demo"), None);
+        assert!(key_names().all(is_key));
+
+        let user = Environment::of([
+            ("Path", "C:\\bin"),
+            ("openai_api_key", "from the shell"),
+            ("DEEPSEEK_API_KEY", "from the shell"),
+            ("FREEFALL_DEXTER_KEY", "from the shell"),
+            ("FREEFALL_OWNER_TOKEN", "of an older brain"),
+            ("FREEFALL_OWNER_BRAIN", "ws://127.0.0.1:1/v1/session"),
+        ]);
+        let keys = vec![("OPENAI_API_KEY", "saved".to_string())];
+        let env = app_environment(user, "the token", keys, "127.0.0.1:11555".parse().ok());
+        let all: Vec<String> = env
+            .iter()
+            .map(|(n, v)| format!("{}={}", n.to_string_lossy(), v.to_string_lossy()))
+            .collect();
+        assert_eq!(
+            all,
+            [
+                "FREEFALL_APP_KEYS=OPENAI_API_KEY",
+                "FREEFALL_EXIT_WITH_APP=1",
+                "FREEFALL_OLLAMA_BASE_URL=http://127.0.0.1:11555/v1",
+                "FREEFALL_OWNER_TOKEN=the token",
+                "OPENAI_API_KEY=saved",
+                "Path=C:\\bin",
+            ]
+        );
+        // The user's own address stays, and a hosted planner needs none.
+        let user = Environment::of([("FREEFALL_OLLAMA_BASE_URL", "http://[::1]:9/v1")]);
+        let env = app_environment(user, "t", vec![], "127.0.0.1:11434".parse().ok());
+        assert_eq!(env.get("FREEFALL_OLLAMA_BASE_URL").unwrap(), "http://[::1]:9/v1");
+        assert!(
+            app_environment(Environment::default(), "t", vec![], None)
+                .get("FREEFALL_OLLAMA_BASE_URL")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn every_end_has_its_words() {
+        let lines = |text: &str| text.lines().map(String::from).collect::<Vec<_>>();
+        let traceback =
+            "brain python: x\nTraceback (most recent call last):\nModuleNotFoundError: No module named 'freefall'";
+        for (code, output, want) in [
+            (0xC000_0135, "", "Visual C++ runtime"),
+            (
+                1,
+                "ImportError: DLL load failed while importing _x: The specified module could not be found.",
+                "Visual C++",
+            ),
+            (0xC000_007B, "", "missing or damaged"),
+            (1, traceback, "missing or damaged"),
+            (1, "Fatal Python error: init_fs_encoding: failed", "missing or damaged"),
+            (0xC000_0017, "", "out of memory"),
+            (0xC0E9_0002, "", "antivirus"),
+            (
+                2,
+                "error: cannot read config C:\\x\\config.toml: Expected '='",
+                "C:\\x\\config.toml: Expected '='. Correct",
+            ),
+            (3, "something", "(code 3)"),
+            (0xC000_0005, "", "0xC0000005"),
+        ] {
+            for listened in [false, true] {
+                let p = why_ended(code, &lines(output), None, listened);
+                assert!(p.full.contains(want), "{want}: {}", p.full);
+                assert!(p.short.chars().count() <= 40 && p.action == "retry", "{p:?}");
+                assert!(p.full.contains("again"), "what to do: {}", p.full);
+            }
+        }
+        let p = why_ended(1, &lines("x"), Some("OSError: boom."), true);
+        assert!(
+            p.full.contains("stopped by itself") && p.full.contains("It said: OSError: boom. Try"),
+            "{}",
+            p.full
+        );
+        for error in [2, 5, 1260, 8, 1455, 193, 999] {
+            let p = why_not_started(error, Path::new("C:\\F\\python.exe"));
+            assert!(p.short.chars().count() <= 40 && p.full.ends_with('.'), "{p:?}");
+        }
+        assert!(
+            why_not_started(1260, Path::new("C:\\F\\python.exe"))
+                .full
+                .contains("Allow C:\\F\\python.exe")
+        );
+        assert!(too_slow(Duration::from_secs(120), None).full.contains("120 seconds"));
+        let taken = lines("note: x\nerror: port 8765 is already in use. Another brain may be running");
+        assert!(port_was_taken(&taken) && !port_was_taken(&lines("brain listening on ws://127.0.0.1:8765")));
+    }
+
+    /// With the real brain, when FREEFALL_PYTHON names a Python that has it
+    /// (`make test-clients` sets it).
+    #[test]
+    fn a_brain_that_serves_its_own_app_only_is_another_program() {
+        let Some(python) = std::env::var_os("FREEFALL_PYTHON") else {
+            eprintln!("skipped: set FREEFALL_PYTHON to a Python with the brain installed");
+            return;
+        };
+        let home = std::env::temp_dir().join(format!("freefall-brain-home-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        for (token, want) in [("t".repeat(64), Listener::Other), (String::new(), Listener::Freefall)] {
+            let addr = free_addr();
+            let mut cmd = command(Path::new(&python), addr, &token);
+            cmd.env("USERPROFILE", &home).env("HOME", &home);
+            let brain = StartedBrain::start(cmd, addr, START_WAIT).unwrap();
+            assert_eq!(listener(addr, Duration::from_secs(5)), want);
+            drop(brain);
+            assert_eq!(listener(addr, Duration::from_secs(5)), Listener::Nothing);
+        }
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
