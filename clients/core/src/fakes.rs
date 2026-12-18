@@ -5,11 +5,18 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use crate::backend::{Accessibility, AxAction, Backends, Capture, Frame, Input};
+use crate::backend::{
+    Accessibility, AppRef, AxAction, Backends, Capture, Desktop, Extras, Focus, Frame, Input, Launcher, OpenKind,
+    Opened, Show, System,
+};
+use crate::lines::SystemAction;
+use crate::opener::Opener;
 use crate::plan::{Held, PlannedEvent};
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
-use crate::protocol::{AxElement, DisplayInfo, Mode};
+use crate::protocol::{AxElement, DisplayInfo, Mode, Point};
 
 /// 1280x800 JPEG: white, a blue button-sized block in the middle.
 pub const FIXTURE_JPEG: &[u8] = include_bytes!("../fixtures/frame.jpg");
@@ -21,6 +28,10 @@ pub struct FakeCapture {
     /// The owner the next frames report (Private mode). None = full screen.
     pub owner: Option<TargetBinding>,
     pub grabs: Rc<RefCell<u32>>,
+    /// What each frame was allowed to show.
+    pub plans: Rc<RefCell<Vec<CapturePlan>>>,
+    /// The next grabs fail with this (locked screen).
+    pub broken: Rc<RefCell<Option<String>>>,
 }
 
 impl FakeCapture {
@@ -36,6 +47,8 @@ impl FakeCapture {
             windows: Vec::new(),
             owner: None,
             grabs: Rc::new(RefCell::new(0)),
+            plans: Rc::default(),
+            broken: Rc::default(),
         }
     }
 }
@@ -62,16 +75,23 @@ impl Capture for FakeCapture {
         self.windows.clone()
     }
     fn grab(&mut self, _display: u32, plan: &CapturePlan) -> Result<Frame, String> {
+        if let Some(e) = self.broken.borrow().clone() {
+            return Err(e);
+        }
         *self.grabs.borrow_mut() += 1;
+        self.plans.borrow_mut().push(plan.clone());
         // The fixture stands in for whatever the plan allows; Private-mode
-        // frames report the owner the test set.
-        let owner = if plan.keep.is_some() { self.owner } else { None };
+        // frames report the owner the test set, else the app asked for.
+        let owner = plan.keep.as_ref().and(self.owner.or(plan.of));
         Ok(Frame {
             jpeg: FIXTURE_JPEG.to_vec(),
             width: FIXTURE_SIZE[0],
             height: FIXTURE_SIZE[1],
             owner,
         })
+    }
+    fn blank(&mut self, _width: u32, _height: u32) -> Option<Vec<u8>> {
+        Some(FIXTURE_JPEG.to_vec())
     }
 }
 
@@ -80,6 +100,29 @@ pub struct FakeAccessibility {
     pub tree: Rc<RefCell<Vec<AxNode>>>,
     pub acted: Rc<RefCell<Vec<(String, AxAction)>>>,
     pub reads: Rc<RefCell<Vec<TargetBinding>>>,
+    pub seen: Rc<RefCell<FakeSight>>,
+}
+
+/// What the fake accessibility reports besides the tree.
+pub struct FakeSight {
+    pub focus: Result<Option<Focus>, String>,
+    pub secure: Vec<[f64; 4]>,
+    pub selection: Option<String>,
+    pub document: Option<String>,
+    /// The next `act` fails with this.
+    pub refuse: Option<String>,
+}
+
+impl Default for FakeSight {
+    fn default() -> Self {
+        FakeSight {
+            focus: Ok(None),
+            secure: Vec::new(),
+            selection: None,
+            document: None,
+            refuse: None,
+        }
+    }
 }
 
 impl Accessibility for FakeAccessibility {
@@ -87,7 +130,30 @@ impl Accessibility for FakeAccessibility {
         self.reads.borrow_mut().push(target);
         Ok(self.tree.borrow().clone())
     }
+    fn focus(&mut self) -> Result<Option<Focus>, String> {
+        self.seen.borrow().focus.clone()
+    }
+    fn secure_rects(&mut self, _target: TargetBinding) -> Vec<[f64; 4]> {
+        self.seen.borrow().secure.clone()
+    }
+    fn selected_text(&mut self, _target: TargetBinding, max: usize) -> Option<String> {
+        self.seen
+            .borrow()
+            .selection
+            .as_ref()
+            .map(|t| t.chars().take(max).collect())
+    }
+    fn document_text(&mut self, _target: TargetBinding, max: usize) -> Option<String> {
+        self.seen
+            .borrow()
+            .document
+            .as_ref()
+            .map(|t| t.chars().take(max).collect())
+    }
     fn act(&mut self, _target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String> {
+        if let Some(why) = self.seen.borrow_mut().refuse.take() {
+            return Err(why);
+        }
         let name = element.title.clone().or(element.label.clone()).unwrap_or_default();
         self.acted.borrow_mut().push((name, action.clone()));
         Ok(match action {
@@ -174,9 +240,139 @@ impl ProcessProbe for FakeProbe {
     }
 }
 
+/// Scripted open apps, topmost first.
+#[derive(Default, Clone)]
+pub struct FakeDesktop {
+    pub apps: Rc<RefCell<Vec<AppRef>>>,
+    /// The app under every point; None: the topmost.
+    pub under: Rc<RefCell<Option<AppRef>>>,
+    pub pointer: Rc<RefCell<[f64; 2]>>,
+    pub copied: Rc<RefCell<Vec<Vec<u8>>>>,
+    pub rect: Rc<RefCell<Option<[f64; 4]>>>,
+    pub activated: Rc<RefCell<Vec<TargetBinding>>>,
+}
+
+impl Desktop for FakeDesktop {
+    fn apps(&mut self) -> Vec<AppRef> {
+        self.apps.borrow().clone()
+    }
+    fn has_keyboard(&mut self, target: TargetBinding) -> bool {
+        self.apps.borrow().first().is_some_and(|a| a.binding == target)
+    }
+    fn at(&mut self, _x: f64, _y: f64) -> Option<AppRef> {
+        self.under
+            .borrow()
+            .clone()
+            .or_else(|| self.apps.borrow().first().cloned())
+    }
+    fn activate(&mut self, target: TargetBinding) -> Result<(), String> {
+        self.activated.borrow_mut().push(target);
+        Ok(())
+    }
+    fn window_rect(&mut self, _target: TargetBinding) -> Option<[f64; 4]> {
+        *self.rect.borrow()
+    }
+    fn pointer(&mut self) -> Point {
+        let [x, y] = *self.pointer.borrow();
+        Point { x, y }
+    }
+    fn copy_image(&mut self, png: &[u8]) -> Result<(), String> {
+        self.copied.borrow_mut().push(png.to_vec());
+        Ok(())
+    }
+}
+
+/// Opens the names it knows, after `takes`.
+#[derive(Default, Clone)]
+pub struct FakeLauncher {
+    pub knows: Arc<Mutex<HashMap<String, Opened>>>,
+    pub takes: Duration,
+    pub opened: Arc<Mutex<Vec<(String, Show)>>>,
+}
+
+impl Launcher for FakeLauncher {
+    fn find(&mut self, name: &str) -> Result<OpenKind, String> {
+        let known = self.knows.lock().unwrap().get(name).map(|o| o.kind);
+        known.ok_or_else(|| format!("open_not_found: No app or folder named \"{name}\""))
+    }
+    fn open(&mut self, name: &str, show: Show) -> Result<Opened, String> {
+        self.find(name)?;
+        std::thread::sleep(self.takes);
+        self.opened.lock().unwrap().push((name.into(), show));
+        Ok(self.knows.lock().unwrap()[name].clone())
+    }
+}
+
+#[derive(Default, Clone)]
+pub struct FakeSystem {
+    pub ran: Rc<RefCell<Vec<(SystemAction, Option<TargetBinding>)>>>,
+}
+
+impl System for FakeSystem {
+    fn run(&mut self, action: &SystemAction, target: Option<TargetBinding>) -> Result<Option<String>, String> {
+        self.ran.borrow_mut().push((action.clone(), target));
+        Ok(Some("Done".into()))
+    }
+}
+
+/// Everything an app client adds, with the handles to script and inspect it.
+pub struct FakeApp {
+    pub desktop: FakeDesktop,
+    pub launcher: FakeLauncher,
+    pub system: FakeSystem,
+}
+
+/// An app as the fake desktop lists it; pid and start time from `n`.
+pub fn app(name: &str, n: u32) -> AppRef {
+    AppRef {
+        binding: TargetBinding {
+            pid: n,
+            start_time: n as u64 * 10,
+        },
+        name: name.into(),
+        exe: name.to_lowercase(),
+        title: format!("{name} window"),
+    }
+}
+
+/// Fake backends for an app client: `apps` are open, topmost first, each with
+/// one window, and all alive.
+pub fn app_backends(apps: &[AppRef]) -> (Backends, FakeHandles, FakeApp) {
+    let (mut b, h) = backends(None);
+    let mut capture = FakeCapture::new();
+    capture.grabs = h.grabs.clone();
+    capture.plans = h.plans.clone();
+    capture.broken = h.broken.clone();
+    for a in apps {
+        capture.windows.push(WindowInfo {
+            owner: a.binding,
+            rect: [100.0, 100.0, 800.0, 500.0],
+            on_screen: true,
+        });
+        h.alive.borrow_mut().insert(a.binding.pid, a.binding.start_time);
+    }
+    b.capture = Box::new(capture);
+    let x = FakeApp {
+        desktop: FakeDesktop::default(),
+        launcher: FakeLauncher::default(),
+        system: FakeSystem::default(),
+    };
+    x.desktop.apps.borrow_mut().extend(apps.iter().cloned());
+    let launcher = x.launcher.clone();
+    b.extras = Extras {
+        launcher: Some(Opener::new(move || Ok(Box::new(launcher)))),
+        system: Some(Box::new(x.system.clone())),
+        desktop: Some(Box::new(x.desktop.clone())),
+    };
+    (b, h, x)
+}
+
 /// Handles to inspect the fakes after they are boxed into `Backends`.
 pub struct FakeHandles {
     pub grabs: Rc<RefCell<u32>>,
+    pub plans: Rc<RefCell<Vec<CapturePlan>>>,
+    pub broken: Rc<RefCell<Option<String>>>,
+    pub seen: Rc<RefCell<FakeSight>>,
     pub tree: Rc<RefCell<Vec<AxNode>>>,
     pub acted: Rc<RefCell<Vec<(String, AxAction)>>>,
     pub ax_reads: Rc<RefCell<Vec<TargetBinding>>>,
@@ -205,6 +401,9 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
     let input = FakeInput::default();
     let handles = FakeHandles {
         grabs: capture.grabs.clone(),
+        plans: capture.plans.clone(),
+        broken: capture.broken.clone(),
+        seen: ax.seen.clone(),
         tree: ax.tree.clone(),
         acted: ax.acted.clone(),
         ax_reads: ax.reads.clone(),
@@ -220,6 +419,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
             ax: Box::new(ax),
             input: Box::new(input),
             probe: Box::new(probe),
+            extras: Default::default(),
         },
         handles,
     )

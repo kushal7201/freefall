@@ -94,6 +94,29 @@ pub struct InputTextAppend {
 #[serde(deny_unknown_fields)]
 pub struct Empty {}
 
+/// The talk keys went up. `pointer`: where the user pointed then, for a
+/// spoken "click".
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(deny_unknown_fields)]
+pub struct InputAudioEnd {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pointer: Option<Point>,
+}
+
+/// The answer to `text.query`: what the user selected, or the text of the
+/// document in front. Untrusted text; null when there is none to read.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct TextResult {
+    pub query_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub truncated: Option<bool>,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct CommandResult {
@@ -265,6 +288,9 @@ pub struct AxElements {
     pub truncated: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unchanged: Option<bool>,
+    /// The app the table is of, from a client with `ax.follow`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -368,7 +394,7 @@ pub struct DrawEvent {
 pub enum ClientEvent {
     SessionCreate(SessionCreate),
     InputTextAppend(InputTextAppend),
-    InputAudioEnd,
+    InputAudioEnd(InputAudioEnd),
     CommandResults(CommandResults),
     InputNack(InputNack),
     TaskActivate(TaskAction),
@@ -381,6 +407,7 @@ pub enum ClientEvent {
     LiveStop,
     AxResult(AxResult),
     AxElements(AxElements),
+    TextResult(TextResult),
     MemorySet(MemorySet),
     RoutinesSet(RoutinesSet),
     AnswerInsert(AnswerInsert),
@@ -406,7 +433,7 @@ impl ClientEvent {
         Ok(match kind {
             ev::SESSION_CREATE => ClientEvent::SessionCreate(d(kind, data)?),
             ev::INPUT_TEXT_APPEND => ClientEvent::InputTextAppend(d(kind, data)?),
-            ev::INPUT_AUDIO_END => d::<Empty>(kind, data).map(|_| ClientEvent::InputAudioEnd)?,
+            ev::INPUT_AUDIO_END => ClientEvent::InputAudioEnd(d(kind, data)?),
             ev::COMMAND_RESULTS => ClientEvent::CommandResults(d(kind, data)?),
             ev::INPUT_NACK => ClientEvent::InputNack(d(kind, data)?),
             ev::TASK_ACTIVATE => ClientEvent::TaskActivate(d(kind, data)?),
@@ -419,6 +446,7 @@ impl ClientEvent {
             ev::LIVE_STOP => d::<Empty>(kind, data).map(|_| ClientEvent::LiveStop)?,
             ev::AX_RESULT => ClientEvent::AxResult(d(kind, data)?),
             ev::AX_ELEMENTS => ClientEvent::AxElements(d(kind, data)?),
+            ev::TEXT_RESULT => ClientEvent::TextResult(d(kind, data)?),
             ev::MEMORY_SET => ClientEvent::MemorySet(d(kind, data)?),
             ev::ROUTINES_SET => ClientEvent::RoutinesSet(d(kind, data)?),
             ev::ANSWER_INSERT => ClientEvent::AnswerInsert(d(kind, data)?),
@@ -433,7 +461,7 @@ impl ClientEvent {
         match self {
             ClientEvent::SessionCreate(_) => ev::SESSION_CREATE,
             ClientEvent::InputTextAppend(_) => ev::INPUT_TEXT_APPEND,
-            ClientEvent::InputAudioEnd => ev::INPUT_AUDIO_END,
+            ClientEvent::InputAudioEnd(_) => ev::INPUT_AUDIO_END,
             ClientEvent::CommandResults(_) => ev::COMMAND_RESULTS,
             ClientEvent::InputNack(_) => ev::INPUT_NACK,
             ClientEvent::TaskActivate(_) => ev::TASK_ACTIVATE,
@@ -446,6 +474,7 @@ impl ClientEvent {
             ClientEvent::LiveStop => ev::LIVE_STOP,
             ClientEvent::AxResult(_) => ev::AX_RESULT,
             ClientEvent::AxElements(_) => ev::AX_ELEMENTS,
+            ClientEvent::TextResult(_) => ev::TEXT_RESULT,
             ClientEvent::MemorySet(_) => ev::MEMORY_SET,
             ClientEvent::RoutinesSet(_) => ev::ROUTINES_SET,
             ClientEvent::AnswerInsert(_) => ev::ANSWER_INSERT,

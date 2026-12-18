@@ -6,12 +6,17 @@
 //! `freefall-linux` crates add the real capture, accessibility and input
 //! backends behind the traits in [`backend`].
 
+pub mod app;
+pub mod audio;
 pub mod backend;
 pub mod consent;
 pub mod disclosure;
 pub mod fakes;
+pub mod hotkey;
 pub mod lines;
 pub mod media;
+pub mod opener;
+pub mod overlay;
 pub mod owner;
 pub mod plan;
 pub mod privacy;

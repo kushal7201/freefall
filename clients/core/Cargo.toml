@@ -11,5 +11,9 @@ publish.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tungstenite.workspace = true
+# `copy X Y W H` carries its picture in base64.
+data-encoding.workspace = true
+# The line grammar the brain writes: drawings are read with the same parser.
+freefall-lines.workspace = true
 freefall-protocol.workspace = true
 getrandom.workspace = true

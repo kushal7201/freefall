@@ -32,12 +32,12 @@ pub mod ev {
     pub const LIVE_STOP: &str = "live.stop";
     pub const AX_RESULT: &str = "ax.result";
     pub const AX_ELEMENTS: &str = "ax.elements";
-    /// macOS app companion events; this skeleton does not send them yet.
+    /// The answer to `text.query`; only from clients with `text.read`.
+    pub const TEXT_RESULT: &str = "text.result";
     pub const MEMORY_SET: &str = "memory.set";
     pub const ROUTINES_SET: &str = "routines.set";
     pub const ANSWER_INSERT: &str = "answer.insert";
-    /// TODO(draw): drawing feedback (docs/draw.md); sent only by clients with
-    /// the `draw` capability, which this client does not have yet.
+    /// Drawing feedback (docs/draw.md); only from clients with `draw`.
     pub const DRAW_EVENT: &str = "draw.event";
     // brain -> client
     pub const SESSION_CREATED: &str = "session.created";
@@ -55,9 +55,10 @@ pub mod ev {
     pub const LIVE_TRANSCRIPT: &str = "live.transcript";
     pub const LIVE_ACTIVITY: &str = "live.activity";
     pub const AX_QUERY: &str = "ax.query";
+    pub const TEXT_QUERY: &str = "text.query";
 }
 
-pub const CLIENT_TO_BRAIN: [&str; 19] = [
+pub const CLIENT_TO_BRAIN: [&str; 20] = [
     ev::SESSION_CREATE,
     ev::INPUT_TEXT_APPEND,
     ev::INPUT_AUDIO_END,
@@ -73,12 +74,13 @@ pub const CLIENT_TO_BRAIN: [&str; 19] = [
     ev::LIVE_STOP,
     ev::AX_RESULT,
     ev::AX_ELEMENTS,
+    ev::TEXT_RESULT,
     ev::MEMORY_SET,
     ev::ROUTINES_SET,
     ev::ANSWER_INSERT,
     ev::DRAW_EVENT,
 ];
-pub const BRAIN_TO_CLIENT: [&str; 15] = [
+pub const BRAIN_TO_CLIENT: [&str; 16] = [
     ev::SESSION_CREATED,
     ev::LABEL_UPDATED,
     ev::COMMANDS,
@@ -94,10 +96,43 @@ pub const BRAIN_TO_CLIENT: [&str; 15] = [
     ev::LIVE_TRANSCRIPT,
     ev::LIVE_ACTIVITY,
     ev::AX_QUERY,
+    ev::TEXT_QUERY,
 ];
 
-/// Capabilities this skeleton implements. `live` and `voice.out` come later.
-pub const CAPABILITIES: [&str; 2] = ["ax.query", "ax.elements"];
+/// `capabilities` of session.create: what a client can do beyond the basics.
+pub mod cap {
+    pub const AX_QUERY: &str = "ax.query";
+    /// Element tables of the one app the session is bound to.
+    pub const AX_ELEMENTS: &str = "ax.elements";
+    /// Element tables of the app worked in, without a bound target app.
+    pub const AX_FOLLOW: &str = "ax.follow";
+    /// Runs `open "NAME"`.
+    pub const OPEN: &str = "open";
+    /// Runs `system ...` lines.
+    pub const SYSTEM: &str = "system";
+    /// Answers `text.query`.
+    pub const TEXT_READ: &str = "text.read";
+    pub const DRAW: &str = "draw";
+    /// Its drawings show in the frames it sends.
+    pub const DRAW_VISIBLE: &str = "draw.visible";
+    pub const LIVE: &str = "live";
+    pub const VOICE_OUT: &str = "voice.out";
+}
+
+/// Everything a Rust client may advertise. What a session sends depends on
+/// its backends and scope.
+pub const CAPABILITIES: [&str; 10] = [
+    cap::AX_QUERY,
+    cap::AX_ELEMENTS,
+    cap::AX_FOLLOW,
+    cap::OPEN,
+    cap::SYSTEM,
+    cap::TEXT_READ,
+    cap::DRAW,
+    cap::DRAW_VISIBLE,
+    cap::LIVE,
+    cap::VOICE_OUT,
+];
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -193,6 +228,13 @@ pub struct SessionCreate {
     /// macos, windows or linux; absent: the brain assumes its own OS.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub platform: Option<String>,
+    /// `screen` or `app` (Private mode). Absent: `app` with a target app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture: Option<String>,
+    /// Ask before sensitive steps. Only the app that started the brain may
+    /// turn it off. Absent: on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmations: Option<bool>,
     /// The owner proof of a client whose launcher started the brain: a
     /// fresh nonce and HMAC-SHA256(token, "freefall owner app\n" + nonce).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -264,14 +306,35 @@ pub struct Point {
     pub y: f64,
 }
 
+/// The focused element of the app worked in: what Space or Return would
+/// press, for the brain's safety gate. Never a value.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct AxFocus {
+    pub role: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
+    /// `cmd_id` of the last command that had run when this was read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_cmd: Option<String>,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct ClientState {
     pub held: Vec<String>,
-    /// The target's name when it is frontmost, else null: never another app's name.
+    /// With a target app: its name when it is frontmost, else null, never
+    /// another app's name. Without: the app input goes to.
     pub frontmost_app: Option<String>,
     pub pointer: Point,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub drive_consent: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ax_focus: Option<AxFocus>,
+    /// Why no frame is sent, while a password may show.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frames_held: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frames_held_since: Option<f64>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
@@ -297,6 +360,10 @@ pub struct AxElement {
     /// safety gate; omitted outside a dialog.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dialog: Option<String>,
+    /// The open menu, popover, sheet or dialog the element sits in, on top of
+    /// the app ("menu", "popover", "sheet" or "dialog"); listed first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer: Option<String>,
     pub x: i64,
     pub y: i64,
     pub w: i64,
@@ -314,6 +381,19 @@ pub struct AxElements {
     pub truncated: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unchanged: Option<bool>,
+    /// The app the table is of; only with `ax.follow`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+}
+
+/// The answer to `text.query`: the user's selection, or the text of the
+/// document or page in front. `text` is null when there is none to read.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct TextResult {
+    pub query_id: String,
+    pub app: Option<String>,
+    pub text: Option<String>,
+    pub truncated: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -383,6 +463,18 @@ pub struct WireCommand {
     pub target: Option<Target>,
     #[serde(default)]
     pub element: Option<ElementRef>,
+    /// Act through accessibility only; refuse with `ax_focus_failed` otherwise.
+    #[serde(default)]
+    pub ax_only: Option<bool>,
+    /// Only with `copy X Y W H`: the picture to put on the clipboard.
+    #[serde(default)]
+    pub image: Option<Picture>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Picture {
+    /// Base64.
+    pub png: String,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -423,11 +515,95 @@ pub struct AxQuery {
     pub app: Option<String>,
 }
 
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum TextWhat {
+    /// What the user selected.
+    Selection,
+    /// The document or page of the app worked in.
+    Document,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct TextQuery {
+    pub query_id: String,
+    pub what: TextWhat,
+    pub max: usize,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct TaskUpdated {
     pub task_id: Value,
     pub state: String,
     pub title: String,
+    /// `user` or `model`. Absent from older brains.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<Value>,
+}
+
+impl TaskUpdated {
+    /// The id as text: brains send a number, the app shows and echoes it.
+    pub fn id(&self) -> String {
+        match &self.task_id {
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
+        }
+    }
+    /// The last note, which says how the task ended.
+    pub fn last_note(&self) -> Option<&str> {
+        match self.notes.as_ref()? {
+            Value::Array(a) => a.last()?.as_str(),
+            Value::String(s) => Some(s.as_str()),
+            _ => None,
+        }
+        .filter(|s| !s.is_empty())
+    }
+}
+
+/// `computer.safety.started` and `computer.safety.finished`: where the next
+/// line will act, while the gate decides. Feedback only.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct SafetyEvent {
+    pub cmd_id: String,
+    #[serde(default)]
+    pub outcome: Option<String>,
+    #[serde(default)]
+    pub target: Option<Target>,
+    #[serde(default)]
+    pub frame_seq: Option<u32>,
+    #[serde(default)]
+    pub withdrawn: Option<bool>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct LiveState {
+    pub on: bool,
+    #[serde(default)]
+    pub provider: Option<String>,
+    /// Frames a second the model takes; absent or 0: none needed.
+    #[serde(default)]
+    pub fps: Option<f64>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct LiveTranscript {
+    /// `user` or `agent`.
+    pub role: String,
+    pub text: String,
+    #[serde(rename = "final", default)]
+    pub is_final: Option<bool>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct LiveActivity {
+    pub who: String,
+    pub active: bool,
+    #[serde(default)]
+    pub interrupted: Option<bool>,
 }
 
 /// A decoded brain event. Events this skeleton does not act on stay `Other`.
@@ -440,7 +616,13 @@ pub enum BrainEvent {
     Say(Say),
     Error(ErrorEvent),
     AxQuery(AxQuery),
+    TextQuery(TextQuery),
     TaskUpdated(TaskUpdated),
+    SafetyStarted(SafetyEvent),
+    SafetyFinished(SafetyEvent),
+    LiveState(LiveState),
+    LiveTranscript(LiveTranscript),
+    LiveActivity(LiveActivity),
     Other(String),
 }
 
@@ -468,7 +650,13 @@ impl BrainEvent {
             ev::SAY => BrainEvent::Say(data(&env)?),
             ev::ERROR => BrainEvent::Error(data(&env)?),
             ev::AX_QUERY => BrainEvent::AxQuery(data(&env)?),
+            ev::TEXT_QUERY => BrainEvent::TextQuery(data(&env)?),
             ev::TASK_UPDATED => BrainEvent::TaskUpdated(data(&env)?),
+            ev::SAFETY_STARTED => BrainEvent::SafetyStarted(data(&env)?),
+            ev::SAFETY_FINISHED => BrainEvent::SafetyFinished(data(&env)?),
+            ev::LIVE_STATE => BrainEvent::LiveState(data(&env)?),
+            ev::LIVE_TRANSCRIPT => BrainEvent::LiveTranscript(data(&env)?),
+            ev::LIVE_ACTIVITY => BrainEvent::LiveActivity(data(&env)?),
             other if BRAIN_TO_CLIENT.contains(&other) => BrainEvent::Other(other.to_string()),
             other => return Err(format!("unknown event {other}")),
         })

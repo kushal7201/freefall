@@ -61,8 +61,14 @@ pub struct CapturePlan {
     pub region: [f64; 4],
     /// Private mode: everything outside these rects (global points) is blacked out.
     pub keep: Option<Vec<[f64; 4]>>,
+    /// With `keep`: the app instance whose windows those are. No other
+    /// process's pixels may be in the frame.
+    pub of: Option<TargetBinding>,
     /// Private mode: number of the target's windows in the frame.
     pub windows: Option<u32>,
+    /// Blacked out in any mode (global points): password fields. Only a client
+    /// whose `Accessibility` reports `secure_rects` ever gets any.
+    pub hide: Vec<[f64; 4]>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,7 +121,9 @@ pub fn plan_capture(
             return Ok(CapturePlan {
                 region: display_bounds,
                 keep: None,
+                of: None,
                 windows: None,
+                hide: Vec::new(),
             });
         }
         CaptureScope::Private { binding, .. } => *binding,
@@ -142,6 +150,8 @@ pub fn plan_capture(
         region,
         windows: Some(mine.len() as u32),
         keep: Some(mine),
+        of: Some(binding),
+        hide: Vec::new(),
     })
 }
 
@@ -211,6 +221,9 @@ pub struct AxNode {
     /// `dialog` of every element under it, as on macOS: the gate reads an OK
     /// button under "Delete Report 12? This cannot be undone." as a delete.
     pub dialog: bool,
+    /// What it opens on top of the app ("menu" for the open list of a combo
+    /// box): it and all that is in it carry the name and are listed first.
+    pub layer: Option<String>,
     pub children: Vec<AxNode>,
 }
 
@@ -264,19 +277,29 @@ const CONTROLS: [&str; 13] = [
 ];
 const CONTENT: [&str; 2] = ["text", "image"];
 
-/// Build the numbered element table of the bound target: enabled controls,
-/// then disabled ones, then text and images, each in reading order; at most
-/// 150 (`truncated` when more). Nodes of other processes, secure fields and
+/// Build the numbered element table of the bound target: what is in an open
+/// menu or the like, then the rest; of each enabled controls, then disabled
+/// ones, then text and images, each in reading order; at most 150
+/// (`truncated` when more). Nodes of other processes, secure fields and
 /// their subtrees, and nodes whose centre is outside the frame are dropped.
 pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) -> (Vec<AxElement>, bool) {
-    type Found<'a> = Vec<(u8, &'a AxNode, Option<String>)>;
+    type Found<'a> = Vec<(u8, &'a AxNode, Option<String>, Option<&'a str>)>;
     let mut found: Found = Vec::new();
     /// `dialog`: the text of the innermost dialog `n` sits in. A dialog with
-    /// no text keeps the one around it: the field is never dropped.
-    fn walk<'a>(n: &'a AxNode, binding: TargetBinding, frame: [u32; 2], dialog: Option<&str>, out: &mut Found<'a>) {
+    /// no text keeps the one around it: the field is never dropped. `layer`:
+    /// the innermost open menu or the like.
+    fn walk<'a>(
+        n: &'a AxNode,
+        binding: TargetBinding,
+        frame: [u32; 2],
+        dialog: Option<&str>,
+        layer: Option<&'a str>,
+        out: &mut Found<'a>,
+    ) {
         if n.secure || n.owner != Some(binding) {
             return; // the whole subtree
         }
+        let layer = n.layer.as_deref().or(layer);
         let (cx, cy) = (n.rect[0] + n.rect[2] / 2, n.rect[1] + n.rect[3] / 2);
         let inside = cx >= 0 && cy >= 0 && cx < frame[0] as i64 && cy < frame[1] as i64;
         let group = if CONTROLS.contains(&n.role.as_str()) {
@@ -287,24 +310,24 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
             None
         };
         if let (Some(g), true) = (group, inside) {
-            out.push((g, n, dialog.map(str::to_string)));
+            out.push((g, n, dialog.map(str::to_string), layer));
         }
         let own = n.dialog.then(|| dialog_text(n, binding)).filter(|t| !t.is_empty());
         let inner = own.as_deref().or(dialog);
         for c in &n.children {
-            walk(c, binding, frame, inner, out);
+            walk(c, binding, frame, inner, layer, out);
         }
     }
     for r in roots {
-        walk(r, binding, frame, None, &mut found);
+        walk(r, binding, frame, None, None, &mut found);
     }
-    found.sort_by_key(|(g, n, _)| (*g, n.rect[1], n.rect[0]));
+    found.sort_by_key(|(g, n, _, layer)| (layer.is_none(), *g, n.rect[1], n.rect[0]));
     let truncated = found.len() > MAX_ELEMENTS;
     let table = found
         .into_iter()
         .take(MAX_ELEMENTS)
         .enumerate()
-        .map(|(i, (_, n, dialog))| AxElement {
+        .map(|(i, (_, n, dialog, layer))| AxElement {
             n: Some(i as u32 + 1),
             role: n.role.clone(),
             title: n.title.clone(),
@@ -314,6 +337,7 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
             value: n.value.clone(),
             enabled: (!n.enabled).then_some(false),
             dialog,
+            layer: layer.map(str::to_string),
             x: n.rect[0],
             y: n.rect[1],
             w: n.rect[2],
@@ -374,7 +398,9 @@ mod tests {
             CapturePlan {
                 region: [0.0, 0.0, 1920.0, 1080.0],
                 keep: None,
-                windows: None
+                of: None,
+                windows: None,
+                hide: Vec::new()
             }
         );
     }
@@ -450,6 +476,39 @@ mod tests {
             rect,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn what_is_in_an_open_menu_comes_first() {
+        let mut combo = node("combobox", "Country", APP, [10, 50, 200, 24]);
+        combo.children = ["India", "Italy"]
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                let mut item = node("row", name, APP, [10, 80 + 20 * i as i64, 200, 20]);
+                item.layer = Some("menu".into());
+                item.children = vec![node("text", name, APP, [12, 82 + 20 * i as i64, 60, 16])];
+                item
+            })
+            .collect();
+        let mut page = node("window", "Form", APP, [0, 0, 400, 300]);
+        page.children = vec![node("button", "Save", APP, [10, 10, 60, 20]), combo];
+        let (table, _) = element_table(&[page], APP, [400, 300]);
+        let seen: Vec<_> = table
+            .iter()
+            .map(|e| (e.role.as_str(), e.title.as_deref().unwrap(), e.layer.as_deref()))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("row", "India", Some("menu")),
+                ("row", "Italy", Some("menu")),
+                ("text", "India", Some("menu")),
+                ("text", "Italy", Some("menu")),
+                ("button", "Save", None),
+                ("combobox", "Country", None),
+            ]
+        );
     }
 
     #[test]

@@ -7,19 +7,22 @@
 //! press KEY[+KEY]     hold KEY | release KEY                 wait MS
 //! press #N            type #N "text"                         focus #N
 //! open "App or folder"
+//! system volume up 10 | system window left | system screenshot ...  (below)
 //! inspect/say/done/note/task/point ...   (no input: acknowledged as noop)
 //! ```
+//!
+//! `system` lines go only to a client with the `system` capability: the OS
+//! does them, not keys or clicks ([`SystemAction`]).
 //!
 //! The brain strips bullets, backticks and `click(...)` brackets, then sends
 //! most lines as the model wrote them: `hotkey ctrl+t`, `click 10, 20` and
 //! `type hello` arrive like that and must mean here what the brain checked.
 //! Element lines always arrive in the form above.
 //!
-//! TODO(draw): drawing on screen (box, circle, arrow, step, label, card, pen,
-//! marker, erase, clear, answer; `x-draw` in protocol/freefall-protocol.v1.json
-//! and docs/draw.md) is not implemented on Windows and Linux yet. These clients
-//! do not send the `draw` capability, so the brain sends them only `point` and
-//! the v1 ink lines; an overlay per display, the checks and `draw.event` come later.
+//! Drawing lines (box, circle, arrow, step, label, card, pen, marker, erase,
+//! clear, answer, point; `x-draw` in protocol/freefall-protocol.v1.json) are
+//! [`Line::Draw`], read by [`crate::draw`]. Only a client with an overlay
+//! sends the `draw` capability; the others acknowledge what they get as no input.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Button {
@@ -86,10 +89,229 @@ pub enum Line {
     Open {
         target: String,
     },
+    /// A setting or command of the computer itself.
+    System {
+        action: SystemAction,
+    },
+    /// `copy X Y W H`: the brain sends the picture with the line; the client
+    /// puts it on the clipboard. Posts no input events, but it acts.
+    Copy,
+    /// A drawing on the overlay, as written ([`crate::draw`] reads it).
+    Draw {
+        line: String,
+    },
     /// say, done, note, task, inspect, point: nothing is posted.
     NoInput {
         verb: String,
     },
+}
+
+/// What a `system ...` line asks for:
+///
+/// ```text
+/// system volume up|down|set N          system mute on|off|toggle
+/// system brightness up|down|set N      system media play|next|previous|stop
+/// system window minimize|maximize|restore|close|left|right|next|screenshot
+/// system desktop                       system screenshot
+/// system lock | sleep | restart | shutdown | signout
+/// system timer SECONDS "label"         system timer cancel
+/// system battery
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SystemAction {
+    Volume(Level),
+    /// None toggles.
+    Mute(Option<bool>),
+    Brightness(Level),
+    Media(MediaKey),
+    Window(WindowMove),
+    /// Minimize everything, or bring it back.
+    ShowDesktop,
+    /// The whole screen, to Pictures and the clipboard.
+    Screenshot,
+    Lock,
+    Sleep,
+    Restart,
+    ShutDown,
+    SignOut,
+    Timer {
+        seconds: u32,
+        label: String,
+    },
+    TimerCancel,
+    Battery,
+}
+
+/// Percent points, 0 to 100.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Level {
+    Up(u8),
+    Down(u8),
+    Set(u8),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaKey {
+    /// Play or pause, whichever is next.
+    Play,
+    Next,
+    Previous,
+    Stop,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowMove {
+    Minimize,
+    Maximize,
+    Restore,
+    Close,
+    /// Half the screen.
+    Left,
+    Right,
+    /// The window behind this one, as Alt+Tab.
+    Next,
+    /// A picture of it, kept like one of the whole screen.
+    Screenshot,
+}
+
+impl SystemAction {
+    /// Ends the session, loses unsaved work or closes a window: the brain
+    /// asks first, and the client refuses one that was not asked about.
+    pub fn asks_first(&self) -> bool {
+        matches!(
+            self,
+            SystemAction::Sleep
+                | SystemAction::Restart
+                | SystemAction::ShutDown
+                | SystemAction::SignOut
+                | SystemAction::Window(WindowMove::Close)
+        )
+    }
+    /// Asked about even when the user turned confirmations off.
+    pub fn always_asks(&self) -> bool {
+        matches!(
+            self,
+            SystemAction::Restart | SystemAction::ShutDown | SystemAction::SignOut
+        )
+    }
+    /// For the window of the app worked in, not the computer.
+    pub fn needs_window(&self) -> bool {
+        matches!(self, SystemAction::Window(_))
+    }
+}
+
+/// "90 seconds", "10 minutes", "1 hour 30 minutes".
+pub fn duration(seconds: u32) -> String {
+    let unit = |n: u32, name: &str| match n {
+        0 => None,
+        1 => Some(format!("1 {name}")),
+        n => Some(format!("{n} {name}s")),
+    };
+    if seconds < 120 && seconds != 60 {
+        return unit(seconds, "second").unwrap_or_else(|| "0 seconds".into());
+    }
+    let (h, m, s) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    [unit(h, "hour"), unit(m, "minute"), unit(s, "second")]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub const MAX_TIMER_S: u32 = 24 * 60 * 60;
+pub const MAX_TIMER_LABEL: usize = 80;
+
+fn level(how: Option<&str>, n: Option<&str>) -> Result<Level, String> {
+    let n = match n {
+        Some(_) => int(n)?,
+        None if how == Some("set") => return Err("set needs a number".into()),
+        None => 10,
+    };
+    let n = u8::try_from(n)
+        .ok()
+        .filter(|n| *n <= 100)
+        .ok_or("a level is 0 to 100")?;
+    match how {
+        Some("up") => Ok(Level::Up(n)),
+        Some("down") => Ok(Level::Down(n)),
+        Some("set") => Ok(Level::Set(n)),
+        _ => Err("a level goes up, down or is set".into()),
+    }
+}
+
+fn system(rest: &str) -> Result<SystemAction, String> {
+    let lower = rest.to_ascii_lowercase();
+    let mut toks = tokens(&lower);
+    let what = toks.next().ok_or("system needs an action")?;
+    let arg = toks.next();
+    let arg2 = toks.next();
+    let (action, used) = match what {
+        "volume" => (SystemAction::Volume(level(arg, arg2)?), 2),
+        "brightness" => (SystemAction::Brightness(level(arg, arg2)?), 2),
+        "mute" => (
+            SystemAction::Mute(match arg {
+                Some("on") => Some(true),
+                Some("off") => Some(false),
+                Some("toggle") | None => None,
+                _ => return Err("mute is on, off or toggle".into()),
+            }),
+            1,
+        ),
+        "media" => (
+            SystemAction::Media(match arg {
+                Some("play" | "pause") => MediaKey::Play,
+                Some("next") => MediaKey::Next,
+                Some("previous") => MediaKey::Previous,
+                Some("stop") => MediaKey::Stop,
+                _ => return Err("media is play, next, previous or stop".into()),
+            }),
+            1,
+        ),
+        "window" => (
+            SystemAction::Window(match arg {
+                Some("minimize") => WindowMove::Minimize,
+                Some("maximize") => WindowMove::Maximize,
+                Some("restore") => WindowMove::Restore,
+                Some("close") => WindowMove::Close,
+                Some("left") => WindowMove::Left,
+                Some("right") => WindowMove::Right,
+                Some("next") => WindowMove::Next,
+                Some("screenshot") => WindowMove::Screenshot,
+                _ => return Err("unknown window action".into()),
+            }),
+            1,
+        ),
+        "timer" if arg == Some("cancel") => (SystemAction::TimerCancel, 1),
+        "timer" => {
+            let seconds = u32::try_from(int(arg)?)
+                .ok()
+                .filter(|s| (1..=MAX_TIMER_S).contains(s))
+                .ok_or("a timer is 1 second to 24 hours")?;
+            // The label as written, not lowercased: what follows the number.
+            let after = rest.trim_start();
+            let after = after.get("timer".len()..).unwrap_or_default().trim_start();
+            let label = after.split_once(char::is_whitespace).map_or("", |(_, l)| l);
+            let label = unquote(label)?;
+            if label.chars().count() > MAX_TIMER_LABEL || label.chars().any(char::is_control) {
+                return Err("timer label too long".into());
+            }
+            return Ok(SystemAction::Timer { seconds, label });
+        }
+        "desktop" => (SystemAction::ShowDesktop, 0),
+        "screenshot" => (SystemAction::Screenshot, 0),
+        "lock" => (SystemAction::Lock, 0),
+        "sleep" => (SystemAction::Sleep, 0),
+        "restart" => (SystemAction::Restart, 0),
+        "shutdown" => (SystemAction::ShutDown, 0),
+        "signout" => (SystemAction::SignOut, 0),
+        "battery" => (SystemAction::Battery, 0),
+        other => return Err(format!("unknown system action {other}")),
+    };
+    // Nothing may follow: `system lock the door` is not `system lock`.
+    if tokens(&lower).count() > 1 + used {
+        return Err(format!("system {what} takes no more than that"));
+    }
+    Ok(action)
 }
 
 pub const MAX_TYPE_CHARS: usize = 2_000;
@@ -113,8 +335,9 @@ impl Line {
             _ => None,
         }
     }
+    /// The line acts, so the mode gate applies. Drawings, waits and words do not.
     pub fn posts_input(&self) -> bool {
-        !matches!(self, Line::NoInput { .. } | Line::Wait { .. })
+        !matches!(self, Line::NoInput { .. } | Line::Wait { .. } | Line::Draw { .. })
     }
 }
 
@@ -165,7 +388,7 @@ fn is_quoted(s: &str) -> bool {
 /// The text of a line: quoted (`"` or `'`, with `\\ \" \' \n \t` escapes) or as
 /// written. An unknown escape stays as it is, so the client types exactly the
 /// text the brain checked.
-fn unquote(s: &str) -> Result<String, String> {
+pub(crate) fn unquote(s: &str) -> Result<String, String> {
     let s = s.trim();
     let Some(quote) = s.chars().next().filter(|c| matches!(c, '"' | '\'')) else {
         return Ok(s.into());
@@ -335,7 +558,19 @@ pub fn parse(line: &str) -> Result<Line, String> {
             }
             Line::Open { target }
         }
-        "inspect" | "say" | "done" | "note" | "task" | "point" => Line::NoInput { verb: verb.into() },
+        "system" => Line::System { action: system(rest)? },
+        "copy" => {
+            for _ in 0..4 {
+                int(toks.next())?;
+            }
+            Line::Copy
+        }
+        "inspect" | "say" | "done" | "note" | "task" => Line::NoInput { verb: verb.into() },
+        // `point "Click the Apply button"` is the brain's own pointer lane.
+        "point" if rest.starts_with(['"', '\'']) => Line::NoInput { verb: verb.into() },
+        v if v == "point" || v == "ink" || freefall_lines::draw::is_draw_verb(&freefall_lines::draw::alias(v)) => {
+            Line::Draw { line: line.into() }
+        }
         "" => return Err("empty line".into()),
         other => return Err(format!("unknown verb {other}")),
     })
@@ -474,6 +709,88 @@ mod tests {
             }
         );
         assert!(open.posts_input(), "open acts, so the mode gate applies");
+    }
+
+    #[test]
+    fn parses_system_lines() {
+        use SystemAction as S;
+        for (line, action) in [
+            ("system volume up 10", S::Volume(Level::Up(10))),
+            ("system volume down", S::Volume(Level::Down(10))),
+            ("system volume set 40", S::Volume(Level::Set(40))),
+            ("system mute toggle", S::Mute(None)),
+            ("system mute on", S::Mute(Some(true))),
+            ("system brightness set 100", S::Brightness(Level::Set(100))),
+            ("system media play", S::Media(MediaKey::Play)),
+            ("system window left", S::Window(WindowMove::Left)),
+            ("System Window Close", S::Window(WindowMove::Close)),
+            ("system window screenshot", S::Window(WindowMove::Screenshot)),
+            ("system desktop", S::ShowDesktop),
+            ("system screenshot", S::Screenshot),
+            ("system lock", S::Lock),
+            ("system timer cancel", S::TimerCancel),
+            (
+                r#"system timer 600 "Check the Oven""#,
+                S::Timer {
+                    seconds: 600,
+                    label: "Check the Oven".into(),
+                },
+            ),
+            (
+                "system timer 5",
+                S::Timer {
+                    seconds: 5,
+                    label: String::new(),
+                },
+            ),
+            ("system battery", S::Battery),
+        ] {
+            let parsed = parse(line).unwrap_or_else(|e| panic!("{line}: {e}"));
+            assert_eq!(parsed, Line::System { action }, "{line}");
+            assert!(parsed.posts_input(), "system lines act, so the mode gate applies");
+        }
+        for bad in [
+            "system",
+            "system format c:",
+            "system volume",
+            "system volume set",
+            "system volume set 101",
+            "system volume sideways 5",
+            "system lock the door",
+            "system window",
+            "system timer 0",
+            "system timer 90000",
+            "system timer soon",
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+        assert!(S::ShutDown.asks_first() && S::Window(WindowMove::Close).asks_first());
+        assert!(!S::Lock.asks_first() && !S::Window(WindowMove::Left).asks_first());
+    }
+
+    #[test]
+    fn drawings_post_nothing_and_copy_acts() {
+        for line in [
+            r#"box 10 20 100 40 "Save""#,
+            "circle #3",
+            "arrow 1 2 3 4",
+            "highlight 1 2 3 4",
+            r#"point 10 20 "here""#,
+            "point #4",
+            r#"answer "Open Settings""#,
+            "clear",
+            "erase @a",
+        ] {
+            let parsed = parse(line).unwrap_or_else(|e| panic!("{line}: {e}"));
+            assert_eq!(parsed, Line::Draw { line: line.into() });
+            assert!(!parsed.posts_input());
+        }
+        assert_eq!(
+            parse(r#"point "Click Apply""#).unwrap(),
+            Line::NoInput { verb: "point".into() }
+        );
+        assert_eq!(parse("copy 1 2 30 40").unwrap(), Line::Copy);
+        assert!(parse("copy 1 2").is_err());
     }
 
     #[test]

@@ -83,6 +83,9 @@ pub enum Decision {
 #[derive(Debug, Clone, Default)]
 pub struct InputArbiter {
     pub kill: KillSwitch,
+    /// Pointer motion alone never counts as a takeover, for someone whose
+    /// hand or pointing device drifts. Keys, clicks and the wheel still do.
+    pub ignore_moves: bool,
     moves: Vec<f64>,
 }
 
@@ -90,6 +93,7 @@ impl InputArbiter {
     pub fn new() -> Self {
         InputArbiter {
             kill: KillSwitch::new(),
+            ignore_moves: false,
             moves: Vec::new(),
         }
     }
@@ -112,6 +116,7 @@ impl InputArbiter {
         }
         match e.kind {
             UserEventKind::KeyDown { .. } | UserEventKind::MouseDown | UserEventKind::Scroll => Decision::Interrupt,
+            UserEventKind::MouseMove if self.ignore_moves => Decision::Ignore,
             UserEventKind::MouseMove => {
                 self.moves.retain(|t| e.t - t <= 0.25);
                 self.moves.push(e.t);
@@ -132,6 +137,8 @@ pub enum ConfirmPolicy {
     #[default]
     Deny,
     Approve,
+    /// Ask the user: the session hands the question to the app and waits.
+    Ask,
 }
 
 /// May a command with `cmd_mode` run in a session in `session_mode`?
