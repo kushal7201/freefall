@@ -22,7 +22,9 @@ the app. [APP.md](APP.md) says what the app and the engine tell each other.
   name and leaves your pointer alone. *Drive* uses the real mouse and keyboard
   and needs your permission in Settings. *Guide* points and explains, and never
   acts. *Dry-run* only says what it would do.
-- **It asks before** it sends, deletes, pays or closes something.
+- **It asks before** it sends, deletes, pays or closes something. Of your
+  files it opens by itself only the last download or screenshot, and only a
+  kind that just shows something: never a program, a script or an archive.
 - **One app only** (Private mode): the rest of the screen is black for the model,
   and nothing outside that app is read or touched.
 
@@ -37,11 +39,18 @@ Freefall does not ask it to. It splits the work:
 | You ask for | Who does it |
 |---|---|
 | "open Notepad", "volume 30", "next tab", "set a timer" | instant commands, no model (`src/freefall/phrases.py`) |
-| "turn on dark mode", "save this as notes", "play lofi on YouTube", "tell Anna I am late on WhatsApp" | jobs with known steps, no model (`recipes.py`, `server/steps.py`) |
+| "turn on dark mode", "save this as notes", "play lofi on YouTube", "tell Anna I am late on WhatsApp", "find the file budget", "open my last download", "my Wi-Fi is not working" | jobs with known steps, no model (`recipes.py`, `server/steps.py`) |
 | "subscribe to this channel", "click Save" | the control with that name on the screen, no model (`ground.py`) |
-| "15% of 240", "5 miles in km" | worked out, no model (`sums.py`) |
-| "write a thank you note in Word", "summarize this", "why is the sky blue?" | the model writes or answers (`brain/lite.py`, `text_tools.py`) |
-| anything else | the model names the steps in plain words, Freefall finds and does them, and stops where it is not sure |
+| "15% of 240", "5 miles in km", "how many days until Christmas?", "flip a coin" | worked out, no model (`sums.py`, `days.py`, `luck.py`) |
+| "why is my computer slow?", "how much disk space do I have?", "which apps are open?" | read from this computer, no model (`this_pc.py`) |
+| "read this aloud" | the voice of Windows, no model (`text_tools.py`, the app's `Speech.cs`) |
+| "latest cricket score", "price of gold today", "restaurants near me" | looked up on the web: a model on this computer does not know them and would make them up (`lookup.py`). After any answer, "google it" looks up what you asked |
+| "hello", "what can you do?", "are you free?" | fixed words (`small_talk.py`) |
+| "write a thank you note in Word", "summarize this", "why is the sky blue?", "I am bored" | the model writes or answers (`brain/lite.py`, `text_tools.py`) |
+| anything else that tells to do something | the model names the steps in plain words, Freefall finds and does them, and stops where it is not sure |
+
+A small model turns "good morning" into steps, too. So a plan is asked for and
+done only when the request tells to do something (`lite.acts`).
 
 A planner that sees the screen (a larger local model on a PC with a good
 graphics card, or a hosted one you choose and consent to in Settings > Model)
@@ -116,7 +125,7 @@ $env:CARGO_TARGET_DIR = "C:\ft"
 | Capture, Private mode | one capture item per top-level window of the target, composited on black; no window or a failed window capture means no frame; `Frame.owner` is the target | `frame.rs` (composite), `winlist.rs` (paint order) |
 | Accessibility | `IUIAutomation`, `ElementFromHandleBuildCache` on the target's windows, one cache request (control view, subtree) | `uia.rs` (`to_ax`, rect mapping, re-locating an element) |
 | Secure fields | `IsPassword` cached; the value is never in the cache request and is read afterwards for plain fields only, never for a password field or under one; a password field is never acted on by element | `uia.rs` (`reads_value`, `plan_act`) |
-| Act, background | `InvokePattern`, `TogglePattern`, `SelectionItemPattern`, `ExpandCollapsePattern`, `ValuePattern.SetValue`, `SetFocus`; classic text boxes get `EM_REPLACESEL`, as from the keyboard, so the app hears of the change and the user can undo it. Keys are real ones (`SendInput`) while the target is in front, checked right before. Else, like clicks, they are messages posted to the target's own windows (`WindowFromPoint` checked against the target; keys go to the target thread's focus window, or, when Windows reports none because the app is in the background, its caret window, active window, then topmost window); for a shortcut the target's thread shares this one's key state for that moment, so it finds the modifiers down and no other app does. Shortcuts that Windows takes for itself (the Windows key, Alt+Tab) are refused. The pointer never moves. | `uia.rs` (`plan_act`), `uitext.rs`, `background.rs`, `winlist.rs` (`first_window`) |
+| Act, background | `InvokePattern`, `TogglePattern`, `SelectionItemPattern`, `ExpandCollapsePattern` (a classic list without it: `CB_SHOWDROPDOWN`), `ValuePattern.SetValue`, `SetFocus`; classic text boxes get `EM_REPLACESEL`, as from the keyboard, so the app hears of the change and the user can undo it. Keys are real ones (`SendInput`) while the target is in front, checked right before. Else, like clicks, they are messages posted to the target's own windows (`WindowFromPoint` checked against the target; keys go to the target thread's focus window, or, when Windows reports none because the app is in the background, its caret window, active window, then topmost window); for a shortcut the target's thread shares this one's key state for that moment, so it finds the modifiers down and no other app does. Shortcuts that Windows takes for itself (the Windows key, Alt+Tab) are refused. The pointer never moves. | `uia.rs` (`plan_act`), `uitext.rs`, `background.rs`, `winlist.rs` (`first_window`) |
 | Act, drive | `SendInput`, every record tagged `EVENT_TAG` in `dwExtraInfo`; typed text goes one character per call with a 15 ms pause at every length (one burst lost and repeated characters in Windows 11 Notepad, and squeezing long lines down to 6 ms still corrupted 2,000-character runs, public #939); the brain refuses a Drive `type` line over 1,000 characters (about 15 s) and tells the model to split it; before each character after the first, a user key or button press, a scroll, lost hooks, a held modifier or another window in front stops the line and lets go of held keys; refused while the user holds left or right Shift, Ctrl, Alt or Win (keys the agent holds itself are left out); in Private mode every point and press must be on the target's window and keys go out only while it is in front; punctuation through `VkKeyScanExW` on the foreground layout | `keys.rs` (`drive`, `pace_typing`, `modifier_guard`, `require_on_target`) |
 | Held keys and buttons | what the agent holds (`hold control`, `hold mouse`) is tracked and let go of on Esc twice, takeover, `release all`, a `SendInput` that Windows cuts short (including a character left half typed) and exit; `computer.input.nack` lists what was released | core `plan::Held`, `Input::release_all`; `keys.rs` |
 | Esc twice, takeover | `WH_KEYBOARD_LL` and `WH_MOUSE_LL` on their own thread, never swallowing input; the session polls them between brain messages and before every command; if the hook loop fails (`GetMessageW` returns -1) the session stops as if Esc was pressed twice | `hooks.rs`, core `safety.rs`, `session.rs` (`poll_user`) |

@@ -303,9 +303,12 @@ impl Launcher for FakeLauncher {
     }
 }
 
+/// What a [`FakeSystem`] was asked to do, and for which app.
+pub type Ran = Rc<RefCell<Vec<(SystemAction, Option<TargetBinding>)>>>;
+
 #[derive(Default, Clone)]
 pub struct FakeSystem {
-    pub ran: Rc<RefCell<Vec<(SystemAction, Option<TargetBinding>)>>>,
+    pub ran: Ran,
 }
 
 impl System for FakeSystem {

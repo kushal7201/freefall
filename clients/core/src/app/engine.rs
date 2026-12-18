@@ -339,6 +339,7 @@ impl<H: Host> Engine<H> {
                 "Thinking" => ("thinking", ""),
                 "Working" => ("working", ""),
                 "Waiting for you" => ("waiting", ""),
+                _ if self.asked_consent && !self.waiting.is_empty() => ("waiting", "Waiting for your OK"),
                 _ if !self.waiting.is_empty() => ("thinking", self.starting()),
                 _ if self.live_on && !self.speaking => ("listening", ""),
                 _ => ("idle", ""),
@@ -376,7 +377,7 @@ impl<H: Host> Engine<H> {
     fn input(&mut self, i: Input) {
         match i {
             Input::Gone => self.quitting = true,
-            Input::App(v) => self.from_app(&v),
+            Input::App(v) => self.told(&v),
             Input::OpenKey => self.tell("key", json!({ "name": "open" })),
             Input::StopKey => self.stop(),
             Input::Heard(h) => self.heard(h),
@@ -384,7 +385,7 @@ impl<H: Host> Engine<H> {
         }
     }
 
-    fn from_app(&mut self, v: &Value) {
+    fn told(&mut self, v: &Value) {
         let text = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
         let yes = |k: &str| v.get(k).and_then(Value::as_bool).unwrap_or(false);
         match text("do").as_str() {
@@ -1582,6 +1583,8 @@ impl<H: Host> Engine<H> {
             // the model is still writing ends in " …" (server/texts.py).
             let line = match text.strip_suffix(" …") {
                 Some(so_far) => json!({ "text": so_far, "problem": false, "partial": true }),
+                // "Read this to me": server/texts.py gives that card this name.
+                None if s.id.as_deref() == Some("aloud") => json!({ "text": text, "problem": false, "aloud": true }),
                 None => json!({ "text": text, "problem": false }),
             };
             return self.tell("answer", line);

@@ -151,6 +151,7 @@ namespace Freefall.App
         public readonly List<TaskInfo> Tasks = new List<TaskInfo>(); // newest first, this session
         public string Answer, AnswerNote = "";
         public bool AnswerIsProblem, AnswerPartial; // partial: the model is still writing
+        bool readAloud; // the user asked to have this one read
         /// <summary>Set by the program: is the panel where the user sees it?</summary>
         public Func<bool> PanelOpen;
         bool answerOnScreen;
@@ -468,8 +469,10 @@ namespace Freefall.App
                 answerOnScreen = true;
                 Overlay("answer", delegate(IOverlay o) { o.Draw(add); });
             }
-            if (!AnswerPartial && !AnswerIsProblem && !said && Answer != null && voice != null && Settings.B("speak_replies"))
-                voice.Speak(Answer);
+            if (!AnswerPartial && !AnswerIsProblem && !said && Answer != null && voice != null && (readAloud || Settings.B("speak_replies")))
+            {
+                if (!voice.Speak(Answer, readAloud) && readAloud) AnswerNote = "Windows has no voice to read this with";
+            }
             if (!AnswerPartial) lastSaid = "";
         }
 
@@ -725,9 +728,10 @@ namespace Freefall.App
                     AnswerNote = "";
                     AnswerIsProblem = J.Bool(e, "problem");
                     AnswerPartial = J.Bool(e, "partial");
+                    readAloud = J.Bool(e, "aloud");
                     if (Answer.Length == 0) Answer = null;
-                    Raise(Topic.Answer);
                     ShowAnswer();
+                    Raise(Topic.Answer);
                     break;
                 case "confirm": TakeConfirm(e); break;
                 case "confirm_end":

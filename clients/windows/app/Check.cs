@@ -188,6 +188,7 @@ namespace Freefall.App
             Same("nothing", Markdown.Blocks("").Count, 0);
             Same("read out without marks", Voice.Plain("## Hi\n- **one**\n```\ncode\n```\n`two`"), "Hi\none\ntwo");
             That("not read for ever", Voice.Plain(new string('a', 100000)).Length <= 1200);
+            That("a page is read longer", Voice.Plain(new string('a', 100000), Voice.MaxAloud).Length == Voice.MaxAloud);
         }
 
         static void WordRules()

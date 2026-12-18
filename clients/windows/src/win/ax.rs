@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use freefall_client_core::backend::{Accessibility, AxAction, Focus};
 use freefall_client_core::privacy::{self, AxNode, TargetBinding};
 use freefall_client_core::protocol::AxElement;
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, E_FAIL, HANDLE, HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromRect};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
@@ -52,8 +52,8 @@ use windows::Win32::UI::Accessibility::{
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, GetCursorPos, GetForegroundWindow, GetWindowRect, IsIconic, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
-    WM_NULL,
+    CB_GETDROPPEDSTATE, CB_SHOWDROPDOWN, FindWindowExW, GetCursorPos, GetForegroundWindow, GetWindowRect, IsIconic,
+    SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_NULL,
 };
 use windows::core::{BSTR, HRESULT, HSTRING, PCWSTR, w};
 
@@ -671,11 +671,13 @@ impl WinAx {
             }
         })?;
         let can = |id| cached_bool(&e, id);
+        let expand_collapse = can(property::CAN_EXPAND_COLLAPSE);
         let patterns = Patterns {
             invoke: can(property::CAN_INVOKE),
             toggle: can(property::CAN_TOGGLE),
             selection_item: can(property::CAN_SELECT),
-            expand_collapse: can(property::CAN_EXPAND_COLLAPSE),
+            expand_collapse,
+            drop_down: !expand_collapse && classic_combo(live).is_some(),
             value: can(property::HAS_VALUE),
             default_action: cached_text(&e, property::LEGACY_DEFAULT_ACTION).is_some_and(|a| !a.is_empty()),
         };
@@ -920,6 +922,35 @@ fn classic_edit(field: &IUIAutomationElement) -> Option<HWND> {
     }
 }
 
+/// The window of a classic combo box, whatever toolkit made it: it answers
+/// the messages of the one in Windows.
+fn classic_combo(list: &IUIAutomationElement) -> Option<HWND> {
+    // SAFETY: plain queries; a handle that just closed has no class.
+    let h = unsafe { list.CurrentNativeWindowHandle() }
+        .ok()
+        .filter(|h| !h.is_invalid())?;
+    probe::class_name(h).to_lowercase().contains("combobox").then_some(h)
+}
+
+/// Ask a classic combo box; None when its app does not answer.
+fn ask_combo(h: HWND, message: u32, on: bool) -> Option<usize> {
+    let mut said = 0usize;
+    // SAFETY: a message without pointers, to a window that may be gone; the
+    // wait is bounded.
+    let sent = unsafe {
+        SendMessageTimeoutW(
+            h,
+            message,
+            WPARAM(on as usize),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG,
+            ACT_CALL_MS,
+            Some(&mut said),
+        )
+    };
+    (sent.0 != 0).then_some(said)
+}
+
 /// Type into a classic text box, the way the keyboard does it. The app hears
 /// of every change, so a dialog uses the new name and an editor asks to save
 /// before it closes, and the user can undo it. UI Automation sets the text
@@ -1031,6 +1062,10 @@ impl WinAx {
                     let open = || p.CurrentExpandCollapseState() != Ok(ExpandCollapseState_Collapsed);
                     until(TOOK_PRESS, || open().then_some(())).map_or_else(ignored, Ok)
                 }
+                (UiaAct::DropDown, _) => {
+                    let open = || classic_combo(live).and_then(|h| ask_combo(h, CB_GETDROPPEDSTATE, false)) != Some(0);
+                    until(TOOK_PRESS, || open().then_some(())).map_or_else(ignored, Ok)
+                }
                 (UiaAct::Focus, _) => {
                     until(TOOK_FOCUS, || self.holds_focus(live).then_some(())).map_or_else(ignored, Ok)
                 }
@@ -1080,6 +1115,10 @@ impl Accessibility for WinAx {
         }
         let start = probe::memo_start_time();
         Ok(self.last.iter().map(|e| uia::to_ax(e, &start)).collect())
+    }
+
+    fn opens_lists(&self) -> bool {
+        true
     }
 
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String> {
@@ -1138,6 +1177,13 @@ impl Accessibility for WinAx {
                     Before::Unknown,
                     live.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId)
                         .and_then(|p| p.Expand()),
+                ),
+                UiaAct::DropDown => (
+                    Before::Unknown,
+                    classic_combo(&live)
+                        .and_then(|h| ask_combo(h, CB_SHOWDROPDOWN, true))
+                        .map(|_| ())
+                        .ok_or_else(|| windows::core::Error::from(E_FAIL)),
                 ),
                 UiaAct::DefaultAction => (
                     Before::Unknown,

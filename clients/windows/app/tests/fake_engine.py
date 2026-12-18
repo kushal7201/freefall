@@ -328,6 +328,9 @@ class Engine:
             self.say("answer", text="You can **ask** for things:\n\n- open apps\n- search the web\n\nUse `scroll down` for a start. \u2713 \U0001f680", problem=False)
             self.say("say", text="You can ask for things.")
             finish()
+        elif words.startswith("read "):
+            self.say("answer", text="Milk, eggs and bread.", problem=False, aloud=True)
+            finish()
         elif words == "fail":
             self.say("answer", text="The model took too long, so I stopped. Try again, or pick a faster model.", problem=True)
             self.say("activity", state="error", text="Took too long, so I stopped")

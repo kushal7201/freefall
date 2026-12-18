@@ -20,7 +20,7 @@
     {
       "title": "Write for me", "icon": "keyboard",
       "note": "The model writes the text and Freefall types it.",
-      "say": ["write a short thank you note in Notepad", "write a packing list in a new document", "write an email to my team about Friday's meeting"]
+      "say": ["write a short thank you note in Notepad", "write a packing list in a new document", "write hello world in Notepad", "write an email to my team about Friday's meeting"]
     },
     {
       "title": "Type and dictate", "icon": "keyboard", "instant": true,
@@ -29,30 +29,32 @@
     },
     {
       "title": "Files", "icon": "page", "instant": true,
-      "say": ["save this as meeting notes on the desktop", "make a new folder called Trips in Documents", "rename this file to budget"]
+      "note": "The last download opens when it is a document, a picture, a song or a film. Programs are yours to open.",
+      "say": ["find the file budget", "open my last download", "show my last screenshot", "save this as meeting notes on the desktop", "make a new folder called Trips in Documents", "rename this file to budget"]
     },
     {
       "title": "Search the web", "icon": "globe", "instant": true,
-      "say": ["search the web for train times to Delhi", "search YouTube for piano practice", "google how tall is Mount Everest"]
+      "note": "News, scores and prices are looked up too. After an answer, \u201cgoogle it\u201d looks up what you asked.",
+      "say": ["search the web for train times to Delhi", "search YouTube for piano practice", "latest cricket score", "what is the price of gold today?", "google it"]
     },
     {
       "title": "Music and video", "icon": "music", "instant": true,
-      "say": ["play lofi beats on YouTube", "play", "pause", "next song", "previous song"]
+      "say": ["play lofi beats on YouTube", "play some music", "play", "pause", "next song", "previous song"]
     },
     {
       "title": "Messages", "icon": "text", "instant": true,
       "note": "In WhatsApp, Telegram and others with a Windows app. It asks before it sends.",
-      "say": ["tell Anna I will be ten minutes late on WhatsApp", "reply that I am on my way"]
+      "say": ["tell Anna I will be ten minutes late on WhatsApp", "send hi to Sam on Telegram", "reply that I am on my way"]
     },
     {
       "title": "Ask anything", "icon": "bulb",
       "note": "Answered by the model on this computer. Check facts that matter.",
-      "say": ["why is the sky blue?", "give me three ideas for dinner", "what is 15% of 240?", "convert 5 miles to km"]
+      "say": ["why is the sky blue?", "give me three ideas for dinner", "what is 15% of 240?", "convert 5 miles to km", "how many days until Christmas?", "flip a coin", "choose between tea, coffee or juice"]
     },
     {
       "title": "Work on text", "icon": "text",
       "note": "Select the text first, or have it on the screen. Insert types the answer where you were.",
-      "say": ["summarize this", "fix the grammar", "make this shorter", "make this more formal", "translate this to Hindi", "explain this in simple words"]
+      "say": ["summarize this", "read this aloud", "fix the grammar", "make this shorter", "make this more formal", "translate this to Hindi", "explain this in simple words"]
     },
     {
       "title": "Ask about the screen", "icon": "eye",
@@ -81,7 +83,7 @@
     },
     {
       "title": "This computer", "icon": "camera", "instant": true,
-      "say": ["take a screenshot", "take a screenshot of this window", "how much battery is left", "lock the computer", "what time is it"]
+      "say": ["why is my computer slow?", "how much disk space do I have?", "which apps are open?", "what are my PC specs?", "take a screenshot", "take a photo", "how much battery is left", "my Wi-Fi is not working", "lock the computer", "what time is it"]
     },
     {
       "title": "Stop, or do it again", "icon": "stop", "instant": true,

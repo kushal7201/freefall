@@ -360,6 +360,18 @@ Test 'answers: read, copy, insert, problems' {
     Check-That 'the panel made room' ($null -eq (Find 'panel-ask'))
 }
 
+Test 'answers: read aloud when the user asks, with spoken replies off' {
+    Start-App -Folder (Use-Settings @{})
+    Wait-Ready
+    Ask 'what can you do?'
+    Wait-For { Find 'answer-text' } 'an answer' | Out-Null
+    Check-That 'not read' (@(Sent 'speaking').Count -eq 0)
+    Ask 'read this to me'
+    Wait-For { (Document 'answer-text') -like '*Milk, eggs*' } 'the text' | Out-Null
+    Wait-For { @(Sent 'speaking' | Where-Object { $_.on }).Count -eq 1 } 'the voice' | Out-Null
+    Wait-For { -not (Last 'speaking').on } 'its end' | Out-Null
+}
+
 Test 'answers: a problem is never inserted' {
     Start-App -Folder (Use-Settings @{})
     Wait-Ready

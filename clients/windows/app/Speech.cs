@@ -9,7 +9,8 @@ namespace Freefall.App
 {
     sealed class Voice : IDisposable
     {
-        const int MaxChars = 1200;
+        /// <summary>A reply nobody asked to hear in full, and a text the user wants to have read.</summary>
+        internal const int MaxChars = 1200, MaxAloud = 6000;
 
         readonly Settings settings;
         readonly bool silent;
@@ -56,9 +57,11 @@ namespace Freefall.App
         }
 
         /// <summary>Reads a reply, after the one that is being read. False when Windows has no voice.</summary>
-        public bool Speak(string text)
+        /// <param name="aloud">The user asked for it: more of it, and at once.</param>
+        public bool Speak(string text, bool aloud = false)
         {
-            text = Plain(text);
+            if (aloud) Stop();
+            text = Plain(text, aloud ? MaxAloud : MaxChars);
             if (text.Length == 0 || !Open()) return text.Length == 0;
             try
             {
@@ -104,7 +107,7 @@ namespace Freefall.App
         }
 
         /// <summary>The words of an answer without its markup, and not longer than anyone listens.</summary>
-        public static string Plain(string text)
+        public static string Plain(string text, int max = MaxChars)
         {
             List<string> lines = new List<string>();
             bool code = false;
@@ -117,9 +120,9 @@ namespace Freefall.App
                 if (line.Length > 0) lines.Add(line);
             }
             string all = string.Join("\n", lines.ToArray());
-            if (all.Length <= MaxChars) return all;
-            int end = all.LastIndexOf(". ", MaxChars, StringComparison.Ordinal);
-            return all.Substring(0, end > MaxChars / 2 ? end + 1 : MaxChars);
+            if (all.Length <= max) return all;
+            int end = all.LastIndexOf(". ", max, StringComparison.Ordinal);
+            return all.Substring(0, end > max / 2 ? end + 1 : max);
         }
 
         public void Dispose()

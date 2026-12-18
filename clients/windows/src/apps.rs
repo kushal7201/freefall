@@ -98,6 +98,74 @@ pub fn folder_path(name: &str, home: &str) -> Option<Result<String, String>> {
     Some(Ok(format!("{drive}:\\")))
 }
 
+/// Files asked for in words: never by a path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Files<'a> {
+    /// "files called budget": looked for in the user's folders.
+    Called(&'a str),
+    LastDownload,
+    LastScreenshot,
+}
+
+pub fn files(name: &str) -> Option<Files<'_>> {
+    let name = name.trim();
+    const CALLED: &str = "files called ";
+    if let Some((head, what)) = name.split_at_checked(CALLED.len())
+        && head.eq_ignore_ascii_case(CALLED)
+    {
+        return (!what.trim().is_empty()).then(|| Files::Called(what.trim()));
+    }
+    let last = name
+        .split_once(' ')
+        .filter(|(my, _)| my.eq_ignore_ascii_case("my"))
+        .map_or(name, |n| n.1);
+    match last.to_ascii_lowercase().as_str() {
+        "last download" => Some(Files::LastDownload),
+        "last screenshot" => Some(Files::LastScreenshot),
+        _ => None,
+    }
+}
+
+/// Kinds of files that only show something. A program, a script or a document
+/// with macros that was just downloaded is the user's to open.
+const SHOWN: &str = "\
+    pdf txt md csv tsv json log rtf docx xlsx pptx odt ods odp epub png jpg jpeg gif webp bmp tif tiff heic \
+    mp3 wav m4a ogg flac aac mp4 mkv mov webm avi m4v srt ics";
+/// What a browser writes while it still downloads, and what is no file of the user.
+const UNFINISHED: &str = "crdownload part partial tmp download opdownload ini";
+
+fn ending(file: &str) -> String {
+    file.rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
+/// The newest of `files` (name, when it came), and whether it may be opened.
+pub fn newest(files: impl IntoIterator<Item = (String, std::time::SystemTime)>) -> Option<(String, bool)> {
+    files
+        .into_iter()
+        .filter(|(name, _)| !one_of(UNFINISHED, &ending(name)) && !name.starts_with(['.', '~']))
+        .max_by_key(|(_, at)| *at)
+        .map(|(name, _)| {
+            let shown = one_of(SHOWN, &ending(&name));
+            (name, shown)
+        })
+}
+
+/// Explorer's address for a search of `folder` for `words`.
+pub fn search_address(words: &str, folder: &str) -> String {
+    let escaped = |s: &str| {
+        s.bytes().fold(String::new(), |mut out, b| {
+            match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' => out.push(b as char),
+                _ => out += &format!("%{b:02X}"),
+            }
+            out
+        })
+    };
+    format!("search-ms:query={}&crumb=location:{}", escaped(words), escaped(folder))
+}
+
 /// How an app is started.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Start {
@@ -139,6 +207,18 @@ impl App {
             place,
             also: Vec::new(),
         })
+    }
+
+    /// A folder window of any kind.
+    pub fn explorer() -> App {
+        App {
+            name: "File Explorer".into(),
+            start: Start::Id(EXPLORER.into()),
+            program: None,
+            arguments: false,
+            place: true,
+            also: Vec::new(),
+        }
     }
 
     /// The Settings app, for opening one of its pages.
@@ -868,6 +948,69 @@ mod tests {
             .find(query)
             .map(|a| a.name.clone())
             .unwrap_or_else(|near| format!("none, near {near:?}"))
+    }
+
+    #[test]
+    fn files_are_asked_for_in_words() {
+        assert_eq!(files("files called budget 2026"), Some(Files::Called("budget 2026")));
+        assert_eq!(files("Files called  Résumé "), Some(Files::Called("Résumé")));
+        assert_eq!(files("my last download"), Some(Files::LastDownload));
+        assert_eq!(files("Last Screenshot"), Some(Files::LastScreenshot));
+        for no in [
+            "files called ",
+            "files",
+            "Downloads",
+            "my downloads",
+            "last",
+            "my last",
+            "fichiers appelés",
+        ] {
+            assert_eq!(files(no), None, "{no}");
+        }
+    }
+
+    #[test]
+    fn only_a_file_that_just_shows_something_is_opened() {
+        use std::time::{Duration, SystemTime};
+        let at = |s: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(s);
+        let newest = |files: &[(&str, u64)]| newest(files.iter().map(|(n, t)| (n.to_string(), at(*t))));
+        assert_eq!(
+            newest(&[("a.pdf", 1), ("b.PDF", 3), ("c.txt", 2)]),
+            Some(("b.PDF".into(), true))
+        );
+        // One that is still coming, and what Windows keeps there, do not count.
+        let coming = [
+            ("a.pdf", 1),
+            ("film.mp4.crdownload", 9),
+            ("desktop.ini", 8),
+            ("~$a.docx", 7),
+        ];
+        assert_eq!(newest(&coming), Some(("a.pdf".into(), true)));
+        for never in [
+            "setup.exe",
+            "x.msi",
+            "run.bat",
+            "a.ps1",
+            "a.js",
+            "a.lnk",
+            "old.docm",
+            "a.html",
+            "a.zip",
+            "README",
+            "pdf",
+        ] {
+            assert_eq!(newest(&[(never, 1)]), Some((never.into(), false)), "{never}");
+        }
+        assert_eq!(newest(&[]), None);
+    }
+
+    #[test]
+    fn a_search_is_one_address_whatever_the_words() {
+        assert_eq!(
+            search_address("my budget & co", r"C:\Users\Ann Lee"),
+            "search-ms:query=my%20budget%20%26%20co&crumb=location:C%3A%5CUsers%5CAnn%20Lee"
+        );
+        assert!(!search_address("a\"b#%", "C:\\").contains(['"', '#', ' ']));
     }
 
     #[test]

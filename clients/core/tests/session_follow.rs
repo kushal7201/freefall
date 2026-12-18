@@ -156,7 +156,7 @@ fn the_session_says_what_the_client_can_do() {
 #[test]
 fn elements_come_from_the_app_in_front_and_name_it() {
     let notepad = app("Notepad", 1);
-    let mut r = run(Mode::Background, &[notepad.clone()], |_| {});
+    let mut r = run(Mode::Background, std::slice::from_ref(&notepad), |_| {});
     let table = r.brain.find("ax.elements");
     assert_eq!(
         (table["app"].clone(), table["table"].clone()),
@@ -303,7 +303,7 @@ fn elements_of_the_app_in_front_may_take_the_focus() {
 #[test]
 fn an_element_without_a_press_action_is_clicked_at_its_centre() {
     let word = app("Word", 1);
-    let mut r = run(Mode::Background, &[word.clone()], |_| {});
+    let mut r = run(Mode::Background, std::slice::from_ref(&word), |_| {});
     r.h.tree.borrow_mut().push(button("Odd", word.binding));
     assert!(r.c.capture_once().unwrap());
     let mut send = |ax_only: Value| {
@@ -399,7 +399,7 @@ fn timers_run_in_the_app_and_dry_runs_run_nothing() {
 fn drawings_and_points_reach_the_app_in_every_mode() {
     let word = app("Word", 1);
     for mode in [Mode::Guide, Mode::DryRun, Mode::Background] {
-        let mut r = run(mode, &[word.clone()], |_| {});
+        let mut r = run(mode, std::slice::from_ref(&word), |_| {});
         r.h.tree.borrow_mut().push(button("Save", word.binding));
         assert!(r.c.capture_once().unwrap());
         assert_eq!(r.line(r#"box 10 10 20 20 "Here""#)["observed"]["via"], json!("overlay"));
@@ -428,7 +428,7 @@ fn drawings_and_points_reach_the_app_in_every_mode() {
 #[test]
 fn password_fields_are_blacked_out_even_when_they_are_new() {
     let word = app("Word", 1);
-    let mut r = run(Mode::Background, &[word.clone()], |_| {});
+    let mut r = run(Mode::Background, std::slice::from_ref(&word), |_| {});
     let secret = [10.0, 20.0, 100.0, 20.0];
     *r.h.grabs.borrow_mut() = 0;
     r.h.seen.borrow_mut().focus = Ok(Some(Focus {

@@ -1647,7 +1647,10 @@ impl<T: Transport> Client<T> {
         // action (or Press on a text field, which focuses) is refused
         // recoverably so the planner can use coordinates or ask for Drive.
         // Dry-run above already planned it without posting anything.
-        let field = matches!(current.role.as_str(), "field" | "combobox" | "document");
+        let field = match current.role.as_str() {
+            "combobox" => !self.b.ax.opens_lists(),
+            role => matches!(role, "field" | "document"),
+        };
         let focuses = matches!(action, AxAction::Focus) || (matches!(action, AxAction::Press) && field);
         let centre = m.to_global(current.x + current.w / 2, current.y + current.h / 2);
         *at = centre.ok().map(|(x, y)| [x, y]);

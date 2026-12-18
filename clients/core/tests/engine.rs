@@ -450,6 +450,10 @@ fn nothing_is_captured_or_sent_before_the_first_yes() {
     let c = r.until("consent");
     assert_eq!((c["recipients"].clone(), c["new"].clone()), (json!([]), json!([])));
     assert!(r.calls().is_empty());
+    // It does not look busy while the user has to answer.
+    r.until_where("activity", |l| {
+        l["state"] == "waiting" && l["text"] == "Waiting for your OK"
+    });
     r.app(json!({"do": "connect"}));
     r.service(Event::OllamaUp);
     r.brain_up();
@@ -857,7 +861,21 @@ fn drawings_answers_and_timers_reach_the_app() {
         (json!("add"), json!("Save"), json!(1))
     );
     r.say("computer.commands", cmds("answer \"Press **Save**.\""));
-    assert_eq!(r.until("answer")["text"], json!("Press **Save**."));
+    let shown = r.until("answer");
+    assert_eq!(
+        (&shown["text"], &shown["aloud"]),
+        (&json!("Press **Save**."), &Value::Null)
+    );
+    // "Read this to me": the app reads it even when replies are not spoken.
+    r.say(
+        "computer.commands",
+        cmds("answer \"Milk and \\\"good\\\" bread\" @aloud"),
+    );
+    let read = r.until("answer");
+    assert_eq!(
+        (&read["text"], &read["aloud"], &read["problem"]),
+        (&json!("Milk and \"good\" bread"), &json!(true), &json!(false))
+    );
     r.say("computer.commands", cmds("point 100 100 \"Here\""));
     let f = r.until("fly");
     assert_eq!(

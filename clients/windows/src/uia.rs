@@ -223,6 +223,8 @@ pub struct Patterns {
     pub toggle: bool,
     pub selection_item: bool,
     pub expand_collapse: bool,
+    /// A classic combo box without that pattern: its window opens it.
+    pub drop_down: bool,
     pub value: bool,
     /// LegacyIAccessiblePattern: classic Win32 controls that offer none of
     /// the patterns above still have a default action (from public #75).
@@ -472,6 +474,8 @@ pub enum UiaAct {
     Toggle,
     Select,
     Expand,
+    /// CB_SHOWDROPDOWN: a classic list that says nothing of opening.
+    DropDown,
     /// LegacyIAccessiblePattern.DoDefaultAction: the last press fallback.
     DefaultAction,
     Focus,
@@ -483,7 +487,12 @@ impl UiaAct {
     /// `observed.via` for the result.
     pub fn via(&self) -> &'static str {
         match self {
-            UiaAct::Invoke | UiaAct::Toggle | UiaAct::Select | UiaAct::Expand | UiaAct::DefaultAction => "ax-press",
+            UiaAct::Invoke
+            | UiaAct::Toggle
+            | UiaAct::Select
+            | UiaAct::Expand
+            | UiaAct::DropDown
+            | UiaAct::DefaultAction => "ax-press",
             UiaAct::Focus => "ax-focus",
             UiaAct::SetValue(_) => "ax-value",
         }
@@ -575,7 +584,11 @@ pub fn plan_act(e: &UiaElement, action: &AxAction, current: Option<&str>, backgr
     if background {
         let wants_focus = match action {
             AxAction::Focus => true,
-            // Press on a field plans to Focus (below): same refusal.
+            // Press on a field plans to Focus (below): same refusal. A list
+            // that can be opened takes no keyboard from anybody.
+            AxAction::Press if e.control_type == control::COMBO_BOX => {
+                !(e.patterns.expand_collapse || e.patterns.drop_down)
+            }
             AxAction::Press => matches!(role(e.control_type), "field" | "combobox" | "document"),
             AxAction::Insert(_) => false,
         };
@@ -591,6 +604,7 @@ pub fn plan_act(e: &UiaElement, action: &AxAction, current: Option<&str>, backgr
         AxAction::Press if p.toggle => UiaAct::Toggle,
         AxAction::Press if p.selection_item => UiaAct::Select,
         AxAction::Press if p.expand_collapse => UiaAct::Expand,
+        AxAction::Press if p.drop_down => UiaAct::DropDown,
         // "press #N" on a text field focuses it (the planner prompt says so).
         AxAction::Press if field => UiaAct::Focus,
         // Only when no modern pattern is there: one action, chosen here, never a try-and-fall-through.
@@ -1223,6 +1237,23 @@ mod tests {
         let err = plan_act(&button, &AxAction::Focus, None, true).unwrap_err();
         assert!(err.starts_with("background_focus"), "{err}");
         let err = plan_act(&field, &AxAction::Press, None, true).unwrap_err();
+        assert!(err.starts_with("background_focus"), "{err}");
+        // A list opens without the keyboard, unless it can only be focused.
+        let mut list = UiaElement {
+            control_type: control::COMBO_BOX,
+            patterns: Patterns {
+                expand_collapse: true,
+                value: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(plan_act(&list, &AxAction::Press, None, true).unwrap(), UiaAct::Expand);
+        list.patterns.expand_collapse = false;
+        list.patterns.drop_down = true;
+        assert_eq!(plan_act(&list, &AxAction::Press, None, true).unwrap(), UiaAct::DropDown);
+        list.patterns.drop_down = false;
+        let err = plan_act(&list, &AxAction::Press, None, true).unwrap_err();
         assert!(err.starts_with("background_focus"), "{err}");
         // Invoke and SetValue still run in Background.
         assert_eq!(plan_act(&button, &AxAction::Press, None, true).unwrap(), UiaAct::Invoke);

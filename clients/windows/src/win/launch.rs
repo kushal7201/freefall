@@ -5,7 +5,8 @@
 //!
 //! Only entries of the Start menu, a few programs of Windows and the pages of
 //! its Settings ([`crate::settings`]) are started, by their own id, path or
-//! address. A name never becomes a command line.
+//! address. A name never becomes a command line. Of files only the newest
+//! download or screenshot is opened, when it is of a kind that cannot run.
 //!
 //! In Background mode the user goes on working: the new window goes behind the
 //! one they are in, and an app that takes the keyboard gives it back at once,
@@ -35,11 +36,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
-    AO_NOERRORUI, ASSOCF_IS_PROTOCOL, ASSOCSTR, ASSOCSTR_APPID, ASSOCSTR_EXECUTABLE, ApplicationActivationManager,
-    AssocQueryStringW, BHID_EnumItems, FOLDERID_AppsFolder, FOLDERID_ComputerFolder, FOLDERID_Desktop,
-    FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Profile,
-    FOLDERID_RecycleBinFolder, FOLDERID_Videos, IApplicationActivationManager, IEnumShellItems, IShellItem,
-    IShellItem2, IShellItemArray, IShellWindows, IWebBrowser2, KF_FLAG_DEFAULT, KF_FLAG_DONT_VERIFY,
+    AO_NOERRORUI, ASSOCF, ASSOCF_IS_PROTOCOL, ASSOCF_NONE, ASSOCSTR, ASSOCSTR_APPID, ASSOCSTR_EXECUTABLE,
+    ApplicationActivationManager, AssocQueryStringW, BHID_EnumItems, FOLDERID_AppsFolder, FOLDERID_ComputerFolder,
+    FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Profile,
+    FOLDERID_RecycleBinFolder, FOLDERID_Screenshots, FOLDERID_Videos, IApplicationActivationManager, IEnumShellItems,
+    IShellItem, IShellItem2, IShellItemArray, IShellWindows, IWebBrowser2, KF_FLAG_DEFAULT, KF_FLAG_DONT_VERIFY,
     PathCreateFromUrlW, SEE_MASK_FLAG_NO_UI, SEE_MASK_IDLIST, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS,
     SHCreateItemFromParsingName, SHCreateShellItemArrayFromShellItem, SHELLEXECUTEINFOW, SHGetKnownFolderIDList,
     SHGetKnownFolderItem, SHGetNameFromIDList, SHParseDisplayName, SIGDN, SIGDN_FILESYSPATH, SIGDN_NORMALDISPLAY,
@@ -52,7 +53,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{BOOL, GUID, HSTRING, Interface, PCWSTR, PWSTR, w};
 
 use super::{desktop, monitor, probe};
-use crate::apps::{self, App, Folder, Index, Start};
+use crate::apps::{self, App, Files, Folder, Index, Start};
 use crate::links::{self, Link};
 use crate::opening::{self, Facts, Guard, Look, Pick, Started, Sure};
 use crate::settings::{self, Asked, Page};
@@ -96,6 +97,10 @@ enum Wanted {
     /// A page of Settings.
     Page(&'static Page),
     Folder(Place),
+    /// Words to look for in the user's folders.
+    Search(String),
+    /// Full path of a file that only shows something.
+    File(String),
     Link {
         url: String,
         draft: bool,
@@ -142,6 +147,12 @@ impl WinLauncher {
         }
         if let Some(folder) = apps::known_folder(name) {
             return Ok(Wanted::Folder(Place::Known(folder)));
+        }
+        match apps::files(name) {
+            Some(Files::Called(what)) => return Ok(Wanted::Search(what.into())),
+            Some(Files::LastDownload) => return newest_file(&FOLDERID_Downloads, "download").map(Wanted::File),
+            Some(Files::LastScreenshot) => return newest_file(&FOLDERID_Screenshots, "screenshot").map(Wanted::File),
+            None => {}
         }
         let page = settings::find(name, probe::windows_build());
         if let Some(Asked::Settings(page)) = page {
@@ -239,6 +250,49 @@ impl WinLauncher {
         })
     }
 
+    /// A window of Explorer with what it finds.
+    fn open_search(&self, what: &str, show: Show) -> Result<Opened, String> {
+        let address = apps::search_address(what, &home());
+        let mut watch = Watch::new(App::explorer(), &self.own, show);
+        let starting = aside(move || execute("the search", What::Address(&address), command(show)).map(|_| None));
+        let window = watch.wait(starting, None)?;
+        Ok(Opened {
+            kind: OpenKind::Folder,
+            app: None,
+            target: watch.finish(window)?,
+        })
+    }
+
+    /// The file in the app the user has for it.
+    fn open_file(&self, path: String, show: Show) -> Result<Opened, String> {
+        let file = Path::new(&path).file_name().unwrap_or_default();
+        let name = file.to_string_lossy().into_owned();
+        let ending = format!(
+            ".{}",
+            Path::new(&path).extension().unwrap_or_default().to_string_lossy()
+        );
+        let (program, id) = opener_of(&ending, ASSOCF_NONE);
+        let viewer = App {
+            name: name.clone(),
+            start: Start::Id(id.unwrap_or_default()),
+            program,
+            arguments: false,
+            place: false,
+            also: Vec::new(),
+        };
+        let mut watch = Watch::new(viewer, &self.own, show);
+        // It may come up in a window that is open already.
+        let open = watch.open_already();
+        let called = name.clone();
+        let starting = aside(move || execute(&called, What::File(&path), command(show)));
+        let window = watch.wait(starting, open)?;
+        Ok(Opened {
+            kind: OpenKind::App,
+            app: Some(name),
+            target: watch.finish(window)?,
+        })
+    }
+
     fn open_link(&self, url: String, draft: bool, show: Show) -> Result<Opened, String> {
         let scheme = url.split(':').next().unwrap_or("https").to_lowercase();
         let (program, id) = handler(&scheme);
@@ -273,8 +327,8 @@ impl WinLauncher {
 impl Launcher for WinLauncher {
     fn find(&mut self, name: &str) -> Result<OpenKind, String> {
         Ok(match self.wanted(name)? {
-            Wanted::App(_) | Wanted::Page(_) => OpenKind::App,
-            Wanted::Folder(_) => OpenKind::Folder,
+            Wanted::App(_) | Wanted::Page(_) | Wanted::File(_) => OpenKind::App,
+            Wanted::Folder(_) | Wanted::Search(_) => OpenKind::Folder,
             Wanted::Link { draft: true, .. } => OpenKind::Draft,
             Wanted::Link { .. } => OpenKind::Url,
         })
@@ -285,6 +339,8 @@ impl Launcher for WinLauncher {
             Wanted::App(app) => self.open_app(app, show),
             Wanted::Page(page) => self.open_page(page, show),
             Wanted::Folder(place) => self.open_folder(place, show),
+            Wanted::Search(what) => self.open_search(&what, show),
+            Wanted::File(path) => self.open_file(path, show),
             Wanted::Link { url, draft } => self.open_link(url, draft, show),
         }
     }
@@ -313,6 +369,34 @@ fn existing_folder(path: String) -> Result<String, String> {
         Ok(Ok(true)) => Ok(path),
         Ok(Ok(false)) => Err("open_not_found: That is a file, not a folder. Open an app, then the file in it".into()),
         Ok(Err(_)) => Err("open_not_found: There is no such folder on this PC".into()),
+        Err(_) => Err("open_timeout: That drive does not answer".into()),
+    }
+}
+
+/// The newest file in a folder, when it is one that only shows something.
+fn newest_file(folder: &'static GUID, what: &str) -> Result<String, String> {
+    let look = move || -> Option<(String, Option<(String, bool)>)> {
+        // SAFETY: the list and the name are owned and freed by Item and text.
+        let path = unsafe {
+            let item = SHGetKnownFolderIDList(folder, KF_FLAG_DEFAULT.0 as u32, None)
+                .map(Item)
+                .ok()?;
+            text(SHGetNameFromIDList(item.0, SIGDN_FILESYSPATH))?
+        };
+        let files = std::fs::read_dir(&path).ok()?.flatten().filter_map(|f| {
+            let about = f.metadata().ok().filter(|m| m.is_file())?;
+            // A download can keep the date it had on its server.
+            let at = about.modified().ok().max(about.created().ok())?;
+            Some((f.file_name().into_string().ok()?, at))
+        });
+        Some((path, apps::newest(files)))
+    };
+    match aside(look).recv_timeout(Duration::from_secs(5)) {
+        Ok(Some((path, Some((file, true))))) => Ok(format!("{}\\{file}", path.trim_end_matches('\\'))),
+        Ok(Some((_, Some((file, false))))) => Err(format!(
+            "open_refused: The last {what} is “{file}”. Freefall opens no programs, archives or web files from there: open it yourself if you trust it"
+        )),
+        Ok(_) => Err(format!("open_not_found: There is no {what} yet")),
         Err(_) => Err("open_timeout: That drive does not answer".into()),
     }
 }
@@ -478,15 +562,20 @@ pub(super) fn read_start_menu() -> windows::core::Result<Vec<App>> {
 
 /// The program, and for a Store app the app id, that opens a kind of link.
 pub(super) fn handler(scheme: &str) -> (Option<String>, Option<String>) {
+    opener_of(scheme, ASSOCF_IS_PROTOCOL)
+}
+
+/// The same for what `kind` names: a kind of link, or the ending of a file.
+fn opener_of(kind: &str, how: ASSOCF) -> (Option<String>, Option<String>) {
     let ask = |what: ASSOCSTR| {
         let mut buf = [0u16; 1024];
         let mut len = buf.len() as u32;
         // SAFETY: buf holds len u16s; len becomes the length with the final zero.
         let r = unsafe {
             AssocQueryStringW(
-                ASSOCF_IS_PROTOCOL,
+                how,
                 what,
-                &HSTRING::from(scheme),
+                &HSTRING::from(kind),
                 w!("open"),
                 Some(PWSTR(buf.as_mut_ptr())),
                 &mut len,

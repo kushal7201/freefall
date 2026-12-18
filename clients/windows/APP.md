@@ -129,7 +129,7 @@ Every line has `ev`.
 | `task` | `id`, `title`, `state` (`active`, `done`, `stopped`, `queued`), `origin`, `note`, `started`, `ms` | |
 | `step` | `task`, `id`, `text`, `state` (`active`, `waiting`, `done`, `failed`), `ms` | One thing it did, in plain words. Same `id`: replace. |
 | `say` | `text` | Read out when Speak replies is on. |
-| `answer` | `text`, `problem`, `partial` (absent: false) | The answer card, for every reply. `problem`: an explanation, never offered for Insert. `partial`: the model is still writing; a longer one follows, at last one without it. |
+| `answer` | `text`, `problem`, `partial` (absent: false), `aloud` (absent: false) | The answer card, for every reply. `problem`: an explanation, never offered for Insert. `partial`: the model is still writing; a longer one follows, at last one without it. `aloud`: the user asked to have it read, so it is read even when Speak replies is off. |
 | `confirm` | `id`, `text`, `detail`, `seconds` | Ask. |
 | `confirm_end` | `id`, `approved` | Answered, timed out or stopped: take the question away. |
 | `consent` | `recipients`, `new`, `text` | Needs a yes before anything is captured or sent. |

@@ -56,6 +56,11 @@ pub trait Accessibility {
     /// Act on an element without the pointer (invoke, focus, set value).
     /// Returns the `observed.via` value: ax-press, ax-focus, ax-insert, ax-value.
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String>;
+    /// `act` opens a list ("combobox") without the keyboard, and refuses in
+    /// Background mode the ones it cannot open that way.
+    fn opens_lists(&self) -> bool {
+        false
+    }
     /// The element with keyboard focus, wherever it is. Err when it cannot
     /// be told: a frame may then show a password, so none is sent.
     fn focus(&mut self) -> Result<Option<Focus>, String> {
