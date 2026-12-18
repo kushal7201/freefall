@@ -67,6 +67,16 @@ Once is enough. The one-line installer skips this step: it checks the download a
 
 The app starts its own brain. Before you pick anything, **See it work first** on the first page runs "scroll down" as a dry run: no model, no key, no permission; nothing is captured and nothing leaves your Mac. Onboarding then asks for three permissions, lets you pick a model and paste its key (saved in your login Keychain), tells you plainly what it will send and to whom (see [What leaves your computer](#what-leaves-your-computer)), then runs a **dry run**: Freefall plans steps on your real screen and shows where it would act, and clicks nothing. No key yet? Pick **Demo**, a scripted model that needs no key and no network.
 
+### Windows
+
+This fork has a full app for Windows 10 and 11: a panel, the on-screen companion, push to talk, hands-free, all four modes, questions before anything that matters, and settings. It runs on a small free model on your PC (Ollama) by default: no account, no key, nothing leaves the computer. Build it and put it on your desktop with
+
+```powershell
+powershell -ExecutionPolicy Bypass -File clients\windows\packaging\build-app.ps1 -Desktop
+```
+
+What it can do, what the small model does and does not do, and how it is put together: [clients/windows/README.md](clients/windows/README.md).
+
 ### Install with an AI agent
 
 You can ask an AI coding agent to install Freefall. The agent can download and build it; only you can grant macOS permissions, and they must go to **Freefall**, not to the agent's terminal or editor. A permission granted to Terminal, iTerm, Ghostty, Cursor or VS Code does nothing for Freefall.app.
@@ -407,6 +417,7 @@ Speech-to-text (`--stt`) for push to talk: `openai:gpt-4o-mini-transcribe` by de
 | Model | Download | Notes |
 |---|---|---|
 | `parakeet:v3` | 670 MB | recommended, 25 European languages |
+| `parakeet:110m` | 136 MB | English, the quickest: under half a second for a short request on a laptop. The Windows app's first choice |
 | `canary:180m-flash` | 580 MB | English, French, German or Spanish, selected with `stt_language` or your system preference |
 | `whisper:small` | 250 MB | 99 languages, weaker on single words |
 | `whisper:turbo` | 1.1 GB | 99 languages, slow on Intel Macs |
@@ -497,7 +508,7 @@ For models that use a 0–1000 grid, Guide scales each point of a pen or marker 
 
 While Freefall runs, it streams your screen to the model you pick, like other screen agents. The first time, one screen says so before any frame is sent: "Freefall sends your screen, your voice and the text of the app you are using to <provider>, while it is running." You accept it once. While it is connected, the menu bar shows what goes where: "Screen → OpenAI" while it works for you, "Shared with OpenAI when you ask" while idle, and "OpenRouter (Google model)" when a router passes your request on.
 
-The Windows and Linux previews do the same in the terminal. A run with `--text` prints the hosted services the brain reports and waits for Enter before the first frame; `--yes` accepts on the command line. The answer is kept in `~/.freefall/client-consent.json`, and a run that names a service you have not accepted asks again. A run without `--text` only checks the connection and sends no frame. `--fake` sends a test image, never your screen, and does not ask.
+The Windows app asks the same question in a window, names every company that gets something, and asks again when that changes; with a model on your PC it says that nothing leaves it. The Linux preview and the Windows terminal client do it in the terminal. A run with `--text` prints the hosted services the brain reports and waits for Enter before the first frame; `--yes` accepts on the command line. The answer is kept in `~/.freefall/client-consent.json`, and a run that names a service you have not accepted asks again. A run without `--text` only checks the connection and sends no frame. `--fake` sends a test image, never your screen, and does not ask.
 
 | What | Whole screen (default) | Private mode (one app) |
 |---|---|---|

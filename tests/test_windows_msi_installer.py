@@ -3,9 +3,9 @@
 The v0.2.0 MSI had no setup screens and no Start menu entry: it copied files
 to Program Files and added bin\\ to PATH, so to a new user it looked like
 nothing happened. The installer now shows the license, its progress and a
-last page that names the install folder; a Start menu entry starts the brain
-and asks for tasks through a cmd launcher (no new program); and Apps and
-features lists Freefall. The CI and release msi jobs install the built MSI,
+last page that names the install folder; a Start menu entry opens the app,
+Freefall.exe (freefall.cmd, which asks for tasks in a terminal, is still
+there); and Apps and features lists Freefall. The CI and release msi jobs install the built MSI,
 check all of that and remove it (check-msi.ps1). These tests read the files;
 the MSI is built and installed on Windows in CI.
 """
@@ -44,18 +44,32 @@ def test_the_package_keeps_its_identity():
     assert pkg.find(f"{W}MajorUpgrade") is not None
 
 
-def test_a_start_menu_entry_runs_the_launcher():
+def test_a_start_menu_entry_opens_the_app():
     pkg = wxs().find(f"{W}Package")
     menu = [d for d in pkg.findall(f"{W}StandardDirectory") if d.get("Id") == "ProgramMenuFolder"]
     assert len(menu) == 1
     (comp,) = menu[0].findall(f"{W}Component")
     (link,) = comp.findall(f"{W}Shortcut")
-    assert link.get("Name") == "Freefall" and link.get("Target") == "[INSTALLFOLDER]freefall.cmd"
+    assert link.get("Name") == "Freefall" and link.get("Target") == "[INSTALLFOLDER]Freefall.exe"
     assert link.get("WorkingDirectory") == "INSTALLFOLDER"
     key = comp.find(f"{W}RegistryValue")
     assert key.get("KeyPath") == "yes" and key.get("Root") == "HKCU"  # ICE43
     feature = pkg.find(f"{W}Feature")
     assert comp.get("Id") in {r.get("Id") for r in feature.findall(f"{W}ComponentRef")}
+
+
+def test_a_copy_of_the_app_kept_elsewhere_learns_where_freefall_is():
+    pkg = wxs().find(f"{W}Package")
+    (value,) = [v for v in pkg.iter(f"{W}RegistryValue") if v.get("Name") == "InstallDir"]
+    assert (value.get("Root"), value.get("Key"), value.get("Value")) == (
+        "HKLM",
+        "Software\\Freefall",
+        "[INSTALLFOLDER]",
+    )
+    program = (ROOT / "clients/windows/app/Program.cs").read_text(encoding="utf-8")
+    assert "HKEY_LOCAL_MACHINE\\\\Software\\\\Freefall" in program and '"InstallDir"' in program
+    # The build puts the app into the package, and the check runs it.
+    assert "app\\build.ps1" in SCRIPT and '"Freefall.exe"' in CHECK
 
 
 def test_the_installer_has_pages_and_says_where_freefall_went():
@@ -323,13 +337,13 @@ def test_ci_and_release_install_check_and_remove_the_msi():
     for needle in (
         'DisplayName -ceq "Freefall"',
         "Start Menu\\Programs\\Freefall.lnk",
-        'Join-Path $InstallDir "freefall.cmd"',
+        'Join-Path $InstallDir "Freefall.exe"',
         "/qn",
         "/l*v",
         "-notin @(0, 3010, 1641)",
         "still lists Freefall after uninstall",
         "is still there after uninstall",
-        "import freefall.cli, pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities",
+        "import freefall.cli, numpy, onnxruntime, onnx_asr, pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities",
     ):
         assert needle in CHECK, needle
 

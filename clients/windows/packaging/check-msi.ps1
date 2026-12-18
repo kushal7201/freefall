@@ -7,7 +7,7 @@
   installs the MSI silently and checks:
   - Apps and features lists Freefall (an uninstall entry named Freefall, with
     its version and the uninstall command);
-  - the Start menu entry "Freefall" points at freefall.cmd in the install folder;
+  - the Start menu entry "Freefall" points at Freefall.exe in the install folder;
   - the installed files are there, and the installed brain imports, with the
     parts of pywin32 that mcp uses;
   - bin\ is on the machine PATH, and freefall-brain.cmd and freefall-windows.exe
@@ -107,12 +107,19 @@ if ($Launcher -match "[^\r]`n") { throw "freefall.cmd was installed with LF-only
 
 if (-not (Test-Path -LiteralPath $Shortcut)) { throw "no Start menu entry at $Shortcut" }
 $Link = (New-Object -ComObject WScript.Shell).CreateShortcut($Shortcut)
-$Want = Join-Path $InstallDir "freefall.cmd"
+$Want = Join-Path $InstallDir "Freefall.exe"
 if ($Link.TargetPath -ne $Want) { throw "the Start menu entry points at '$($Link.TargetPath)', expected '$Want'" }
 Write-Host "Start menu: Freefall -> $($Link.TargetPath)"
 
+$Noted = (Get-ItemProperty -LiteralPath "HKLM:\Software\Freefall" -ErrorAction SilentlyContinue).InstallDir
+if ("$Noted".TrimEnd('\') -ne $InstallDir.TrimEnd('\')) { throw "InstallDir in the registry is '$Noted', expected '$InstallDir'" }
+# The app looks at itself: its settings, its words, its windows. Nothing opens.
+$Check = Start-Process -FilePath $Want -ArgumentList "--check" -PassThru -Wait
+if ($Check.ExitCode -ne 0) { throw "Freefall.exe --check failed with $($Check.ExitCode)" }
+Write-Host "Freefall.exe: its own checks pass"
+
 $Python = Join-Path $InstallDir "brain\python\python.exe"
-& $Python -I -B -c "import freefall.cli, pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities; print('installed brain imports')"
+& $Python -I -B -c "import freefall.cli, numpy, onnxruntime, onnx_asr, pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities; print('installed brain imports')"
 if ($LASTEXITCODE -ne 0) { throw "the installed brain does not import" }
 
 Write-Host "uninstall"

@@ -1,8 +1,72 @@
 # Freefall for Windows
 
+Talk or type, and Freefall does it on your PC: it opens apps, changes settings,
+writes, fills in, presses what you name, and answers. It runs on a model on
+your own computer by default, with no account, no key and no cost.
+
+```
+Freefall.exe                     the app: panel, companion, settings, tray icon (app/, C#)
+bin\freefall-windows.exe engine  the engine: screen, apps, keys, microphone, services (src/ and ../core, Rust)
+brain\python                     the brain: planner, speech, safety gate (src/freefall, Python)
+```
+
+The app starts the engine, the engine starts the brain, and all of it ends with
+the app. [APP.md](APP.md) says what the app and the engine tell each other.
+
+## Using it
+
+- **Hold Ctrl+Win and talk**, or press **Ctrl+Alt+Space** and type. Say "hey
+  Freefall" instead with Hands-free on. **Esc twice stops everything**, from any app.
+- **What can I say?** in the panel lists examples; a click tries one.
+- **Four modes**, as on the Mac. *Background* (the default) works in the app you
+  name and leaves your pointer alone. *Drive* uses the real mouse and keyboard
+  and needs your permission in Settings. *Guide* points and explains, and never
+  acts. *Dry-run* only says what it would do.
+- **It asks before** it sends, deletes, pays or closes something.
+- **One app only** (Private mode): the rest of the screen is black for the model,
+  and nothing outside that app is read or touched.
+
+### The model
+
+With no model chosen, the engine uses one that is installed in
+[Ollama](https://ollama.com): `LiquidAI/lfm2.5-1.2b-instruct:q4_0` first (695 MB;
+the panel offers to download it). It runs on a laptop without a graphics card.
+A model that small does not plan clicks from a picture of the screen, so
+Freefall does not ask it to. It splits the work:
+
+| You ask for | Who does it |
+|---|---|
+| "open Notepad", "volume 30", "next tab", "set a timer" | instant commands, no model (`src/freefall/phrases.py`) |
+| "turn on dark mode", "save this as notes", "play lofi on YouTube", "tell Anna I am late on WhatsApp" | jobs with known steps, no model (`recipes.py`, `server/steps.py`) |
+| "subscribe to this channel", "click Save" | the control with that name on the screen, no model (`ground.py`) |
+| "15% of 240", "5 miles in km" | worked out, no model (`sums.py`) |
+| "write a thank you note in Word", "summarize this", "why is the sky blue?" | the model writes or answers (`brain/lite.py`, `text_tools.py`) |
+| anything else | the model names the steps in plain words, Freefall finds and does them, and stops where it is not sure |
+
+A planner that sees the screen (a larger local model on a PC with a good
+graphics card, or a hosted one you choose and consent to in Settings > Model)
+plans anything, as on the Mac.
+
+Ollama is looked for in the folder set in Settings, on PATH, where its
+installer puts it, and in `\ollama` on every built-in disk. Models next to
+`ollama.exe` (`H:\ollama\models`) are used when `OLLAMA_MODELS` is not set.
+
+### Run a build of your own
+
+```powershell
+powershell -ExecutionPolicy Bypass -File clients\windows\packaging\build-app.ps1 -Desktop
+```
+
+It builds the engine and the app, puts them together with the Python of an
+installed Freefall in `dist\windows`, and puts a `Freefall.exe` on the desktop
+that starts it. `Get-Help clients\windows\packaging\build-app.ps1 -Detailed`
+lists what can be changed.
+
+# The terminal client and how it works
+
 The Windows client: the shared Rust core (`../core`) plus real Windows
 backends. One binary, `freefall-windows`, talks to the brain over the loopback
-WebSocket like the macOS app does.
+WebSocket like the macOS app does. Without `engine` it is a terminal program:
 
 ```
 freefall-windows [--brain ws://127.0.0.1:8765/v1/session] [--text "..."]
@@ -52,7 +116,7 @@ $env:CARGO_TARGET_DIR = "C:\ft"
 | Capture, Private mode | one capture item per top-level window of the target, composited on black; no window or a failed window capture means no frame; `Frame.owner` is the target | `frame.rs` (composite), `winlist.rs` (paint order) |
 | Accessibility | `IUIAutomation`, `ElementFromHandleBuildCache` on the target's windows, one cache request (control view, subtree) | `uia.rs` (`to_ax`, rect mapping, re-locating an element) |
 | Secure fields | `IsPassword` cached; the value is never in the cache request and is read afterwards for plain fields only, never for a password field or under one; a password field is never acted on by element | `uia.rs` (`reads_value`, `plan_act`) |
-| Act, background | `InvokePattern`, `TogglePattern`, `SelectionItemPattern`, `ExpandCollapsePattern`, `ValuePattern.SetValue`, `SetFocus`; raw lines as messages posted to the target's own windows (`WindowFromPoint` checked against the target; keys go to the target thread's focus window, or, when Windows reports none because the app is in the background, its caret window, active window, then topmost window). The pointer never moves. Shortcuts with modifiers need drive mode. | `uia.rs` (`plan_act`), `background.rs`, `winlist.rs` (`first_window`) |
+| Act, background | `InvokePattern`, `TogglePattern`, `SelectionItemPattern`, `ExpandCollapsePattern`, `ValuePattern.SetValue`, `SetFocus`; classic text boxes get `EM_REPLACESEL`, as from the keyboard, so the app hears of the change and the user can undo it. Keys are real ones (`SendInput`) while the target is in front, checked right before. Else, like clicks, they are messages posted to the target's own windows (`WindowFromPoint` checked against the target; keys go to the target thread's focus window, or, when Windows reports none because the app is in the background, its caret window, active window, then topmost window); for a shortcut the target's thread shares this one's key state for that moment, so it finds the modifiers down and no other app does. Shortcuts that Windows takes for itself (the Windows key, Alt+Tab) are refused. The pointer never moves. | `uia.rs` (`plan_act`), `uitext.rs`, `background.rs`, `winlist.rs` (`first_window`) |
 | Act, drive | `SendInput`, every record tagged `EVENT_TAG` in `dwExtraInfo`; typed text goes one character per call with a 15 ms pause at every length (one burst lost and repeated characters in Windows 11 Notepad, and squeezing long lines down to 6 ms still corrupted 2,000-character runs, public #939); the brain refuses a Drive `type` line over 1,000 characters (about 15 s) and tells the model to split it; before each character after the first, a user key or button press, a scroll, lost hooks, a held modifier or another window in front stops the line and lets go of held keys; refused while the user holds left or right Shift, Ctrl, Alt or Win (keys the agent holds itself are left out); in Private mode every point and press must be on the target's window and keys go out only while it is in front; punctuation through `VkKeyScanExW` on the foreground layout | `keys.rs` (`drive`, `pace_typing`, `modifier_guard`, `require_on_target`) |
 | Held keys and buttons | what the agent holds (`hold control`, `hold mouse`) is tracked and let go of on Esc twice, takeover, `release all`, a `SendInput` that Windows cuts short (including a character left half typed) and exit; `computer.input.nack` lists what was released | core `plan::Held`, `Input::release_all`; `keys.rs` |
 | Esc twice, takeover | `WH_KEYBOARD_LL` and `WH_MOUSE_LL` on their own thread, never swallowing input; the session polls them between brain messages and before every command; if the hook loop fails (`GetMessageW` returns -1) the session stops as if Esc was pressed twice | `hooks.rs`, core `safety.rs`, `session.rs` (`poll_user`) |
@@ -67,11 +131,9 @@ has focus: Windows does not pass input meant for an elevated window to a
 non-elevated process's hooks. Click a normal window first, or close the
 terminal running `freefall-windows`. The client says so before the first frame.
 
-Drive mode needs a consent UI the headless binary does not have, so
-`freefall-windows` refuses `--mode drive` today (TODO in
-`clients/core/src/runner.rs`). The drive fixes above are tested with fakes on
-any OS and, on the Windows runner, by `tests/e2e_windows.rs`; none has run on
-a real desktop yet.
+Drive mode needs the user's permission, which the app asks for in Settings. The
+terminal client cannot ask, so `freefall-windows` refuses `--mode drive` (TODO
+in `clients/core/src/runner.rs`).
 
 The session sends `platform: "windows"` in `session.create`, so the brain plans
 ctrl shortcuts (`cmd` is the Windows key there), the safety gate confirms
@@ -116,10 +178,12 @@ particular apps, Windows versions and display configurations.
 ## Packaging
 
 `packaging/build-msi.ps1` builds `Freefall-<version>-x64.msi` (WiX 5, pinned):
-the release client in `bin\` (added to PATH), the python.org Windows
+the app, `Freefall.exe`, which the Start menu entry opens; its engine, the
+release client, in `bin\` (added to PATH); the python.org Windows
 embeddable Python in `brain\python\` (version and SHA-256 pinned in the
-script), the brain and its dependencies next to it, `freefall-brain.cmd`
-to start it on loopback, and `freefall.cmd`, the Start menu entry. Only
+script) with the brain, its dependencies and the speech packages next to it;
+and, for a terminal, `freefall.cmd`, which asks for tasks, and
+`freefall-brain.cmd`, which starts the brain on loopback. Only
 `bin\` goes on PATH, so `bin\freefall-brain.cmd` runs the brain launcher one
 folder up: `freefall-brain.cmd` (arguments pass through, e.g. `--port 8799`)
 and `freefall-windows` both work by name in a new terminal (public #1105).
@@ -180,21 +244,23 @@ and `freefall-windows` both work by name in a new terminal (public #1105).
 - **What a user sees.** The installer shows the license, its progress and a
   last page that says where Freefall was installed and that it is in the
   Start menu (WiX's UI extension, pinned to the WiX version). The Start menu
-  entry "Freefall" (all users) runs `freefall.cmd`. It first says that the
-  Windows preview plans each task and shows what it would do, and does not
-  click or type yet. It starts the brain in its own minimized window through
+  entry "Freefall" (all users) opens `Freefall.exe`.
+- **In a terminal.** `freefall.cmd` first says that it plans each task and shows
+  what it would do, and does not click or type. It starts the brain in its own
+  minimized window through
   `freefall-brain.cmd`, unless a brain already answers. It waits up to a
   minute for the connection check to pass (`freefall-windows --fake` with no
   task: fake backends, so the check installs no input hooks and captures no
   screen), then asks for tasks and runs each one with `freefall-windows` in
-  dry-run. `cmd.exe` runs both launchers, so no new program ships for them;
-  the build writes them with CRLF line ends. Apps and features lists Freefall
+  dry-run. `cmd.exe` runs both launchers; the build writes them with CRLF line
+  ends. Apps and features lists Freefall
   with links to the project and its issues, and removes it.
 - **Package check.** Before installing anything, the `msi` CI job and the
   release job run `scripts/ci/check_msi.py tables` on the built MSI. It reads
-  the MSI's own database and fails unless it ships `freefall.cmd`, both
-  `freefall-brain.cmd` copies, the client, the brain's `python.exe` and
-  `LICENSE.txt`, the Start menu entry running `freefall.cmd`, the PATH entry,
+  the MSI's own database and fails unless it ships `Freefall.exe`,
+  `freefall.cmd`, both `freefall-brain.cmd` copies, the client, the brain's
+  `python.exe` and `LICENSE.txt`, the Start menu entry running `Freefall.exe`,
+  the PATH entry,
   the setup pages and the upgrade code. The v0.2.0 MSI had no launchers, no
   Start menu entry and no setup pages (public #1440, #1462). The same script
   runs locally with msitools: `python3 scripts/ci/check_msi.py tables <msi>`.

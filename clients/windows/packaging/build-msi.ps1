@@ -1,9 +1,10 @@
 <#
 .SYNOPSIS
-  Build the Freefall MSI for Windows x64: the client and the bundled brain.
+  Build the Freefall MSI for Windows x64: the app, its engine and the bundled
+  brain. For a Freefall that runs from a folder on this PC, see build-app.ps1.
 
 .DESCRIPTION
-  1. cargo build --locked --release of freefall-windows.
+  1. cargo build --locked --release of freefall-windows, the engine.
   2. The python.org Windows embeddable Python (pinned version and SHA-256
      below). Its python.exe, DLLs and .pyd files are signed by the Python
      Software Foundation, so Windows Smart App Control (signed or reputable
@@ -11,7 +12,8 @@
      python-build-standalone _asyncio.pyd and _overlapped.pyd were blocked).
      The build fails unless each one is validly signed by its exact expected
      signer (the PSF, or Microsoft for the two Visual C++ runtime DLLs).
-  3. The brain's dependencies from the hash lock scripts\brain-lock-windows.txt
+  3. Freefall.exe, the app, with the C# compiler that is part of Windows. Then
+     the brain's dependencies from the hash lock scripts\brain-lock-windows.txt
      (--require-hashes --no-deps, wheels only, PyPI only, no pip config), then
      the brain built offline from this checkout, by a host Python of the same
      minor version (the embeddable one has no pip).
@@ -143,7 +145,9 @@ Set-Content -LiteralPath $Pth[0].FullName -Encoding ascii -Value @($StdlibZip, "
 $SitePackages = Join-Path $PyDir "Lib\site-packages"
 New-Item -ItemType Directory -Force -Path $SitePackages | Out-Null
 
-Write-Host "3/4 brain and its hash-locked dependencies (wheels only)"
+Write-Host "3/4 the app, and the brain with its hash-locked dependencies (wheels only)"
+& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Here "..\app\build.ps1") -Out $Stage
+if ($LASTEXITCODE -ne 0) { throw "Freefall.exe was not built" }
 $Want = ($PythonVersion -split '\.')[0..1] -join '.'
 $HostMinor = (& $HostPython -c "import sys; print('%d.%d' % sys.version_info[:2])").Trim()
 if ($LASTEXITCODE -ne 0) { throw "cannot run the host Python '$HostPython'" }
@@ -233,7 +237,10 @@ if ($LASTEXITCODE -ne 0) { throw "the bundled brain does not import" }
 # What mcp needs of the pruned pywin32 (Job Objects for stdio child processes).
 & $Python -I -B -c "import pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities; print('pywin32 ok')"
 if ($LASTEXITCODE -ne 0) { throw "pywin32 as pruned does not import" }
-# The launchers: freefall.cmd (the Start menu entry) starts the brain through
+# What speech on this PC needs.
+& $Python -I -B -c "import numpy, onnxruntime, onnx_asr; print('speech ok')"
+if ($LASTEXITCODE -ne 0) { throw "the speech packages do not import" }
+# The launchers for a terminal: freefall.cmd starts the brain through
 # freefall-brain.cmd and asks for tasks; bin\freefall-brain.cmd runs that one
 # from PATH, which holds only bin\ (public #1105). cmd.exe runs them, so no
 # new program ships. Written with CRLF line ends: cmd can miss a `goto` label
@@ -275,7 +282,7 @@ if ($Hits) {
   throw "build-machine paths left in the package (see above)"
 }
 
-# What still ships unsigned: the client (until it has a code-signing
+# What still ships unsigned: the app and its engine (until there is a code-signing
 # certificate) and the compiled parts of some dependency wheels. Smart App
 # Control judges these by reputation, not signature.
 $Unsigned = @(Get-ChildItem -LiteralPath $Stage -Recurse -File | Where-Object $PeFilter |
