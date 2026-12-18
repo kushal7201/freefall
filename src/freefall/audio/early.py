@@ -98,6 +98,12 @@ class EarlyTranscriber:
     _task: asyncio.Task | None = None
     _rest: bytes = b""  # an incomplete window carried to the next chunk
 
+    def __post_init__(self) -> None:
+        # Someone started to speak: a model on this computer that left memory
+        # is loaded again while they do (local_speech.LocalTranscription).
+        if (wake := getattr(self.stt, "wake", None)) is not None:
+            wake()
+
     @property
     def _window_bytes(self) -> int:
         return max(2, int(self.rate * WINDOW_MS / 1000) * 2)
@@ -180,6 +186,13 @@ class EarlyTranscriber:
         self.stats.used += 1
         self.stats.wait_ms = (time.perf_counter() - t0) * 1000
         return text
+
+    def peek(self) -> str | None:
+        """The early transcript, when it is there and nothing was said since."""
+        task = self._task
+        if task is None or not self._valid or not task.done() or task.cancelled() or task.exception() is not None:
+            return None
+        return task.result()
 
     def cancel(self) -> None:
         """Drop any early run (the recording was discarded)."""

@@ -33,7 +33,8 @@ pub fn link_error(name: &str) -> Option<&'static str> {
     }
 }
 
-/// `^[a-zA-Z][a-zA-Z0-9+.-]*:`: the index of the colon.
+/// `^[a-zA-Z][a-zA-Z0-9+.-]+:`: the index of the colon. One letter is a
+/// drive of Windows, not a scheme.
 fn scheme_end(name: &str) -> Option<usize> {
     let b = name.as_bytes();
     if !b.first()?.is_ascii_alphabetic() {
@@ -43,7 +44,7 @@ fn scheme_end(name: &str) -> Option<usize> {
         .iter()
         .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'.' | b'-'))
         .count();
-    (b.get(i) == Some(&b':')).then_some(i)
+    (i > 1 && b.get(i) == Some(&b':')).then_some(i)
 }
 
 /// `[\s\\"<>]|%(?![0-9a-fA-F]{2})`.
@@ -300,6 +301,9 @@ mod tests {
         for ok in [
             "Safari",
             "/Applications",
+            r"C:\Users\me",
+            "C:/Users/me",
+            "d:",
             "https://example.org/a?b=c#d",
             "HTTP://example.org:8080",
             "https://[::1]/",
@@ -315,6 +319,7 @@ mod tests {
         for (bad, why) in [
             ("file:///etc/passwd", REFUSED),
             ("javascript:alert(1)", REFUSED),
+            (r"cc:\Users", REFUSED),
             ("https://a b", INVALID),
             ("https://example.org/%zz", INVALID),
             ("https://example.org/%00", INVALID),

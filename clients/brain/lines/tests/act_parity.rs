@@ -56,7 +56,7 @@ fn report(what: &str, n: usize, diffs: &[String]) {
 }
 
 fn table_out(t: &ElementTable) -> Value {
-    json!({
+    let mut out = json!({
         "table": t.table,
         "seq": t.frame_seq,
         "w": t.width,
@@ -68,7 +68,11 @@ fn table_out(t: &ElementTable) -> Value {
         "few": t.lines("pixels", 3),
         "state": t.state_text(40),
         "state2": t.state_text(2),
-    })
+    });
+    if let Some(app) = &t.app {
+        out["app"] = json!(app);
+    }
+    out
 }
 
 #[test]
@@ -113,7 +117,8 @@ fn element_stores_match_python() {
         for op in c["in"]["ops"].as_array().unwrap() {
             let r = match op[0].as_str().unwrap() {
                 "receive" => match s.receive(&obj(&op[1])) {
-                    Ok(()) => Value::Null,
+                    Ok(false) => Value::Null,
+                    Ok(true) => json!(true), // the table is of another app
                     Err(e) => json!(e),
                 },
                 "put" => {
@@ -130,6 +135,7 @@ fn element_stores_match_python() {
                             .map(|e| (e[0].as_i64().unwrap(), obj(&e[1])))
                             .collect(),
                         truncated: f["trunc"].as_bool().unwrap(),
+                        app: None,
                     });
                     Value::Null
                 }

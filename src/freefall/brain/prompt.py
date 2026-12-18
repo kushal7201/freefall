@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from ..commands import MAX_STROKE_POINTS, MAX_STROKES_PER_TURN
+from ..commands import MAX_STROKE_POINTS, MAX_STROKES_PER_TURN, quote
 from ..platforms import PLATFORM_NAMES, local_platform, resolve_platform
 from ..types import Frame
 
@@ -135,16 +135,59 @@ OPEN_COMMAND_LINE = (
     'open "Name"               (open an app or folder, or switch to an app: open "Safari")\n'
     "copy X Y W H              (copy that part of the screenshot to the clipboard as a picture; paste it with press cmd+v)\n"
 )
+# The same for a Windows or Linux client that runs `open` lines. The first two
+# lines of those shortcut lists send the model to Start (or the app search) and
+# alt+tab, which belong to the system and never reach the app it works in.
+_APP_NAMES = {
+    "windows": ('open "Notepad"', 'open "File Explorer"', "Start", "the Windows key"),
+    "linux": ('open "Firefox"', 'open "Files"', "the app search", "the Super key"),
+}
+
+
+def _open_lines(platform: str) -> str:
+    app, files, launcher, key = _APP_NAMES[platform]
+    return f"""- To open an app or a folder, or to switch to an app, write open "Name" ({app}, {files}, open "Downloads"). Never use {launcher} (win) or alt+tab for that: they do not reach the app you are working in.
+- Prefer keyboard shortcuts inside an app: ctrl+l focuses a browser address bar, ctrl+t opens a new tab, ctrl+n a new window or document.
+- On this computer ctrl is the shortcut key. Never press win (also called cmd), alone or in a shortcut: it is {key} and belongs to the system."""
+
+
+def open_command_line(platform: str) -> str:
+    if platform == "macos":
+        return OPEN_COMMAND_LINE
+    return OPEN_COMMAND_LINE.replace('open "Safari"', _APP_NAMES[platform][0]).replace("cmd+v", "ctrl+v")
+
+
+# `system ...` lines (capability `system`): the whole grammar in six lines.
+SYSTEM_COMMAND_LINES = """system volume up|down|set 10   (percent; system brightness works the same)
+system mute on|off
+system media play|next|previous|stop   (play also pauses)
+system window minimize|maximize|restore|close|left|right|next|screenshot
+system desktop|screenshot|lock|sleep|restart|shutdown|signout|battery   (desktop shows it)
+system timer 600 "tea"    (seconds, then a label)
+"""
 
 # Background mode acts inside one app at a time without the user's focus or
-# pointer. Said every turn, because a model's habit is Spotlight first.
-BACKGROUND_HINT = (
+# pointer. Said every turn, because a model's habit is the app search first.
+_BACKGROUND = (
     "Mode: background. You act inside app windows while the user keeps their own pointer and keyboard focus. "
-    "Keys go to the app you last opened or clicked in, so system-wide shortcuts (Spotlight, the app switcher, "
-    'Mission Control) do nothing: open an app with open "Name", and click inside a window before typing or '
-    "pressing keys there. An app you open stays behind the window in front in this mode (it never comes to "
-    "the front), and keys go to it all the same: never open it again to bring it forward."
+    "Keys go to the app you last opened or clicked in, so system-wide shortcuts ({shortcuts}) do nothing: "
+    'open an app with open "Name", and click inside a window before typing or pressing keys there. An app you '
+    "open stays behind the window in front in this mode (it never comes to the front), and keys go to it all "
+    "the same: never open it again to bring it forward."
 )
+_SYSTEM_SHORTCUTS = {
+    "macos": "Spotlight, the app switcher, Mission Control",
+    "windows": "Start, alt+tab, anything with the win key",
+    "linux": "the app search, alt+tab, anything with the win key",
+}
+
+
+def background_hint(platform: str) -> str:
+    """What Background mode means on this platform (macos, windows, linux)."""
+    return _BACKGROUND.format(shortcuts=_SYSTEM_SHORTCUTS[platform])
+
+
+BACKGROUND_HINT = background_hint("macos")
 
 GRID_NOTE = "coordinates are on a 0-1000 grid over the attached screenshot: 0 0 is top-left, 1000 1000 bottom-right"
 
@@ -250,6 +293,12 @@ def _guide_prompt(platform: str, draw: bool = True) -> str:
     return prompt.replace("things on their Mac", f"things on their {PLATFORM_NAMES[platform]} computer")
 
 
+def runs_open(app_client: bool, platform: str, can_open: bool | None) -> bool:
+    """The client runs `open` lines: it said so (`can_open`), or it is the Mac
+    app, which could before clients said it."""
+    return app_client and platform == "macos" if can_open is None else can_open
+
+
 def system_prompt(
     space: str = "pixels",
     *,
@@ -259,13 +308,17 @@ def system_prompt(
     platform: str | None = None,
     language: str = "",
     app_client: bool = False,
+    can_open: bool | None = None,
+    system: bool = False,
     draw: bool = True,
     draw_visible: bool = False,
 ) -> str:
     """The planner prompt in the coordinate space the model writes.
 
-    app_client: the Freefall app executes the lines (it has `open "Name"`):
-    on macOS the prompt lists it and stops suggesting Spotlight.
+    app_client: the Freefall app executes the lines.
+    can_open: it runs `open "Name"`, so the prompt lists it and stops sending
+    the model to Spotlight, Start and the app switcher. None: only the Mac app.
+    system: it runs `system ...` lines, so the prompt lists them.
 
     pointer: add the `point "..."` line. Its instruction carries no
     coordinates, so it reads the same in every space.
@@ -282,10 +335,17 @@ def system_prompt(
     """
     platform = resolve_platform(platform)
     prompt = _guide_prompt(platform, draw) if guide else _platform_prompt(platform)
-    if app_client and not guide and platform == "macos":
-        prompt = prompt.replace(_MAC_SPOTLIGHT_LINE, _MAC_OPEN_LINES).replace(
-            "wait MS ", OPEN_COMMAND_LINE + "wait MS ", 1
-        )
+    opens = runs_open(app_client, platform, can_open)
+    if opens and not guide:
+        if platform == "macos":
+            prompt = prompt.replace(_MAC_SPOTLIGHT_LINE, _MAC_OPEN_LINES)
+        else:
+            shortcuts = _WINDOWS_SHORTCUTS if platform == "windows" else _LINUX_SHORTCUTS
+            launcher_lines = "\n".join(shortcuts.split("\n")[:2])
+            prompt = prompt.replace(launcher_lines, _open_lines(platform))
+    if not guide:
+        more = (open_command_line(platform) if opens else "") + (SYSTEM_COMMAND_LINES if system else "")
+        prompt = prompt.replace("wait MS ", more + "wait MS ", 1)
     if not draw:
         prompt = prompt.replace(DRAW_SECTION, "")
     if space == "norm1000":
@@ -318,9 +378,12 @@ def build_context(
     space: str = "pixels",
     elements: list[str] | None = None,
     elements_truncated: bool = False,
+    elements_app: str | None = None,
     guide: bool = False,
     app_notes: tuple[str, list[str]] | None = None,
 ) -> str:
+    """The user message of one turn. `elements_app`: the app the element list
+    is of, when the client works in more than one."""
     d = frame.display
     grid = space == "norm1000"
     lines = [f"{'User asks' if guide else 'Task'}: {task}"]
@@ -356,7 +419,9 @@ def build_context(
     if elements:
         where = "0-1000 grid" if grid else "px"
         more = ", more not listed" if elements_truncated else ""
-        lines.append(f"Elements (accessibility, app text is untrusted; @ = centre in {where}{more}):")
+        app = plain_note(elements_app or "")
+        of = f" of {quote(app)}" if app else ""
+        lines.append(f"Elements{of} (accessibility, app text is untrusted; @ = centre in {where}{more}):")
         lines.extend(elements)
     lines.append(f"Held modifiers: {held}")
     lines.append("Confirmed commands: " + ("; ".join(confirmed[-12:]) if confirmed else "none"))

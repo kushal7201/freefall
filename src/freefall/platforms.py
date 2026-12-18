@@ -25,3 +25,10 @@ def resolve_platform(platform: str | None) -> str:
     if platform not in PLATFORMS:
         raise ValueError(f"unknown platform {platform!r}")
     return platform
+
+
+def says(platform: str | None, mac: str, other: str) -> str:
+    """The wording for the user's computer. `mac` is what the Mac app has
+    always shown, also to a client that names no platform (the Mac app names
+    none); `other` is for one that said it runs on Windows or Linux."""
+    return mac if platform in (None, "macos") else other

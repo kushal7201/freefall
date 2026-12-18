@@ -1,0 +1,673 @@
+"""Carry out a job step by step on the live screen (recipes.py), and the short
+plans of a small model that runs on this computer (brain/lite.py).
+
+A step says what a person would: "press Dark", "type this into File name".
+Here it is found among the controls of the app worked in (`ground`), sent as
+one ordinary command line, and the next step waits until the screen shows
+what came of it. So every line still goes through the safety gate, the mode,
+the confirmations and the client's own checks, like a line any model wrote.
+
+When a step cannot be done the job ends there and says what is missing. It
+never presses something that only might be right.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import re
+import time
+from collections.abc import Iterable
+from dataclasses import replace
+
+from .. import ground, instant_words, recipes, sites
+from ..act.keys import parse_combo
+from ..brain import lite
+from ..brain.loop import RunResult
+from ..commands import MAX_TYPE_CHARS, element_dialog, element_name, element_role, quote
+from ..instant import is_browser
+from ..providers.base import ProviderError
+from ..providers.ollama_local import OllamaLocal
+from ..recipes import Step
+from ..redact import error_text
+from ..safety.acting import AgentActing
+from ..safety.gate import plain_line
+from .dispatch import WINDOWS_DRIVE_TYPE_CHARS
+
+SETTLE_S = 2.2  # the client sends its last picture of a line 2 s after it
+OPENED_S = 12.0  # a window that just opened fills itself
+FILLS_S = 3.0  # it shows controls, but not yet the one to write in
+SHOWS_S = 5.5  # anything else a step waits for
+ASKS_S = 1.6  # "Replace the file?" comes up after Save
+LOOKS = 2  # times the page is scrolled to find something
+
+
+class Stuck(Exception):
+    """A step that cannot be done; the message is for the user."""
+
+
+class Doer:
+    """Runs steps as task `t` of session `s`."""
+
+    def __init__(self, s, t, *, user: bool, decider=None, provider=None):
+        self.s, self.t = s, t
+        self.user, self.decider = user, decider
+        self.provider = provider  # the model that writes and chooses, or None
+        self.did: list[str] = []  # in words, for the note
+        self.dry = s.mode == "dry-run"
+        self.timings: list = []
+        self._opened = False  # the last step brought another window
+        self._dialogs: set[str] = set()  # open when the last button in one was pressed
+        self._seq = -1  # the newest frame when the last line ran
+
+    # ------------------------------------------------------------ the screen
+
+    async def table(self, *, newer: bool = False):
+        """The controls of the app worked in, of a picture taken after the
+        last step (`newer`: of one taken after the table we looked at)."""
+        s = self.s
+        if not s.has_elements:
+            return None
+        after = self._seq
+        seen = s.elements.latest
+        if newer and seen is not None:
+            after = max(after, seen.frame_seq)
+        end = time.monotonic() + SETTLE_S + 0.6
+        while (left := end - time.monotonic()) > 0:
+            t = s.elements.latest
+            if t is not None and t.frame_seq > after:
+                return t
+            if not await s.ring.wait_for(lambda f, a=after: f.seq > a, min(left, SETTLE_S)):
+                break
+            await s.elements.wait_for(s.ring.newest().seq, 1, 1, timeout=0.6)
+            await asyncio.sleep(0.02)
+        return s.elements.latest
+
+    async def line(self, text: str, *, table=None, vouched: bool = False) -> object:
+        """One command line, through everything a model's line goes through.
+        Returns what the client says came of it."""
+        from .instants import refusal, reason
+        from .session import NoModel
+
+        s = self.s
+        b = s.brain(decider=self.decider, model=NoModel())
+        b.users_own_lines = self.user
+        newest = s.ring.newest()
+        self._seq = newest.seq if newest else -1
+        await b.raw([text], vouched=vouched, table=table)
+        self.timings += b.timings
+        bad = next((m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"), None)
+        if bad is not None:
+            error = bad.extra.get("error")
+            if error and error.startswith("stale_target"):
+                raise _Again
+            raise Stuck(reason(error)[1] if error else refusal(b, text))
+        if not b.timings:
+            raise Stuck("It was stopped")
+        self._opened = False
+        return b.last_result
+
+    # ------------------------------------------------------------- the steps
+
+    async def do(self, step: Step) -> None:
+        for _ in range(3):
+            try:
+                await getattr(self, "_" + step.do)(step)
+                return
+            except _Again:
+                await self.table(newer=True)  # the app changed between the look and the press
+        raise Stuck("The screen keeps changing. Try again when it is quiet")
+
+    async def _open(self, step: Step) -> None:
+        what = step.what
+        if self.dry:
+            return self.say(f"open {self._shown(what)}")
+        known = sites.site(what)
+        try:
+            done = await self.line(f"open {quote(what)}", vouched=self.user and bool(sites.address(what)))
+        except Stuck:
+            if known is None:
+                raise
+            done = await self.line(f"open {quote(known.url)}", vouched=self.user)
+        self._opened = True
+        opened = getattr(done, "opened_app", None)
+        self.say(f"Opened {opened if opened and '://' not in what else self._shown(what)}")
+
+    async def _press(self, step: Step) -> None:
+        if self.dry:
+            return self.say(f"press {step.names[0]}")
+        if (key := _key(step.names[0])) and len(step.names) == 1:
+            table = await self.table()
+            if ground.find(step.names, table) is None:
+                return await self._key(Step("key", key))
+        found, table = await self.find(step.names, optional=step.optional)
+        if found is None:
+            return
+        self._dialogs = _dialogs(table) if element_dialog(found.el) else set()
+        await self.line(f"press #{found.n}", table=table)
+        self.say(f"Pressed {instant_words.short(found.name, 40)}")
+
+    async def _switch(self, step: Step) -> None:
+        way = "on" if step.on else "off"
+        if self.dry:
+            return self.say(f"turn {way} {step.names[0]}")
+        found, table = await self.find(step.names, want="switch")
+        name = instant_words.short(found.name, 40)
+        now = ground.is_on(found.el)
+        if now is step.on:
+            return self.say(f"{name} is already {way}")
+        await self.line(f"press #{found.n}", table=table)
+        self.say(f"Turned {way} {name}")
+
+    async def _fill(self, step: Step) -> None:
+        if self.dry:
+            return self.say(f"type “{instant_words.short(step.text)}” into {step.names[0]}")
+        search = "search" in step.names
+        names = [n for n in step.names if n != "search"]
+        end = time.monotonic() + (OPENED_S if self._opened else SHOWS_S)
+        table = await self.table()
+        while (found := ground.field(table, names, search=search, only=not names)) is None and time.monotonic() < end:
+            table = await self.table(newer=True)
+        if found is None and not search:
+            # It goes by another name, and is the only one. Never a document:
+            # a file name would end up in the user's text.
+            found = ground.field(table)
+            if found is not None and element_role(found.el) == "document":
+                found = None
+        if found is None:
+            raise Stuck(f"I could not find where to type {step.names[0] if names else 'the search'}")
+        await self.line(f"type #{found.n} {quote(step.text)}", table=table, vouched=self._plain(found, step.text))
+        self.say(f"Typed “{instant_words.short(step.text)}”")
+
+    async def _type(self, step: Step) -> None:
+        text = step.text
+        if self.dry:
+            return self.say(f"type “{instant_words.short(text)}”")
+        if not await self.writes(text):
+            for part in _parts(text, self._longest()):
+                await self.line(f"type {quote(part)}")
+        self.say(f"Typed “{instant_words.short(text)}”")
+
+    async def writes(self, text: str) -> bool:
+        """Type into the place one writes in, by its name. False: there is
+        none, or more than one and no word on which has the keyboard."""
+        new = self._opened
+        table = await self.table()
+        place = self.focused(table)
+        if place is None and new:
+            # A new window: its one place to write, once it shows. Some apps
+            # name none (a game); then the keys go where the keyboard is.
+            began = time.monotonic()
+            while (place := ground.field(table)) is None:
+                filled = table is not None and len(table.elements) > 0
+                if time.monotonic() - began > (FILLS_S if filled else OPENED_S):
+                    break
+                table = await self.table(newer=True)
+        if place is None:
+            return False
+        for part in _parts(text, self._longest()):
+            if place is None:
+                raise Stuck("The place to write went away")
+            await self.line(f"type #{place.n} {quote(part)}", table=table, vouched=self._plain(place, part))
+            if part is not text:
+                table = await self.table()
+                place = self.same(place, table)
+        return True
+
+    async def _key(self, step: Step) -> None:
+        if self.dry:
+            return self.say(f"press {_chord(step.what)}")
+        if self._opened:
+            await self.table()  # its window is there; the keys need it to listen
+        await self.line(f"press {step.what}", vouched=self.user and step.sure)
+        self.say(f"Pressed {_chord(step.what)}")
+
+    async def _scroll(self, step: Step) -> None:
+        if self.dry:
+            return self.say(f"scroll {step.what}")
+        await self._roll(-1 if step.what == "up" else 1)
+        self.say(f"Scrolled {step.what}")
+
+    async def _system(self, step: Step) -> None:
+        does, did = instant_words._system(step.what)
+        if self.dry:
+            return self.say(does)
+        done = await self.line(f"system {step.what}", vouched=self.user)
+        self.say(getattr(done, "text", "") or did)
+
+    async def _pick(self, step: Step) -> None:
+        if self.dry:
+            return self.say(f"press the first result for {step.what}")
+        end = time.monotonic() + OPENED_S
+        table = await self.table()
+        while (found := first_result(step.what, table)) is None and time.monotonic() < end:
+            table = await self.table(newer=True)
+        if found is None:
+            raise Stuck("The results are open, but I could not tell which one is the first")
+        await self.line(f"press #{found.n}", table=table)
+        self.say(f"Opened {instant_words.short(found.name, 70)}")
+
+    async def _chat(self, step: Step) -> None:
+        """The conversation with somebody in a messenger."""
+        if self.dry:
+            return self.say(f"open the chat with {step.what}")
+        end = time.monotonic() + (OPENED_S if self._opened else SETTLE_S)
+        table = await self.table()
+        while (found := ground.find(step.what, table)) is None and time.monotonic() < end:
+            table = await self.table(newer=True)
+        if found is None and (search := ground.field(table, search=True)) is not None:
+            await self.line(f"type #{search.n} {quote(step.what)}", table=table)
+            table = await self.table()
+            end = time.monotonic() + SHOWS_S
+            while (found := _not_field(step.what, table)) is None and time.monotonic() < end:
+                table = await self.table(newer=True)
+        if found is None:
+            raise Stuck(f"I could not find a chat with {step.what}")
+        await self.line(f"press #{found.n}", table=table)
+        self.say(f"Opened the chat with {instant_words.short(found.name, 40)}")
+
+    async def _write(self, step: Step) -> None:
+        if self.dry:
+            return self.say(f"write {step.what}")
+        text = await self.ask_model(lite.writing(step.what), "writes the text")
+        await self._type(Step("type", text=text))
+        self.did[-1:] = [f"Wrote {instant_words.short(step.what, 70)}"]
+
+    async def _mail(self, step: Step) -> None:
+        if self.dry:
+            return self.say(f"write a draft of an email {step.what}")
+        reply = await self.ask_model(lite.mail(step.what), "writes the email")
+        subject, body = lite.mail_parts(reply)
+        await self.line(f"open {quote(_fitting_mail(step.text, subject, body))}")
+        self.say("The draft is open in your mail app. Read it, then send it yourself")
+
+    async def _close(self, step: Step) -> None:
+        if self.dry:
+            return
+        if question := await self.asks():
+            raise Question(question)  # "Cannot find “rain”"
+        table = await self.table()
+        found = ground.find(("Cancel", "Close"), table)
+        self._dialogs = set()  # nothing is asked when a dialog closes
+        if found is not None and element_dialog(found.el):
+            await self.line(f"press #{found.n}", table=table)
+
+    async def _look(self, step: Step) -> None:
+        self.say(step.what or step.text)
+
+    async def _ask(self, step: Step) -> None:
+        raise Question(step.what)
+
+    async def _search(self, step: Step) -> None:
+        """A model's "search X": in the app when it has a place for it, else
+        on the web."""
+        table = None if self.dry else await self.table()
+        if not is_browser(self.s.working_app) and ground.field(table, search=True) is not None:
+            await self._fill(Step("fill", names=("search",), text=step.what))
+            return await self._key(Step("key", "return", sure=True))
+        if (link := sites.fill(sites.site("Google").search, q=step.what)) is None:
+            raise Stuck("That is too long to search for")
+        await self._open(Step("open", link))
+        self.did[-1:] = [f"Searched for {instant_words.short(step.what)}"]
+
+    async def asks(self) -> str:
+        """What the app asks now that a button of a dialog was pressed, and
+        how to answer ("Replace it?"), or ""."""
+        if not self._dialogs:
+            return ""
+        end = time.monotonic() + ASKS_S
+        table = await self.table()
+        while True:
+            for text in _dialogs(table) - self._dialogs:
+                if question := _question(text, table):
+                    return f"{self.s.working_app or 'The app'} asks: {question}"
+            if not _dialogs(table) or time.monotonic() > end:
+                return ""
+            table = await self.table(newer=True)
+
+    # --------------------------------------------------------------- helpers
+
+    def say(self, text: str) -> None:
+        self.did.append(text)
+
+    @staticmethod
+    def _shown(what: str) -> str:
+        site = sites.opened(what) if "://" in what else None
+        return site.name if site else instant_words.short(what)
+
+    def _longest(self) -> int:
+        s = self.s
+        return WINDOWS_DRIVE_TYPE_CHARS if s.mode == "drive" and s.platform == "windows" else MAX_TYPE_CHARS
+
+    async def find(self, names: Iterable[str], *, want: str = "press", optional: bool = False):
+        """(the control, its table), waiting for it and scrolling to it."""
+        names = tuple(names)
+        end = time.monotonic() + (OPENED_S if self._opened else SHOWS_S)
+        table = await self.table()
+        looked = 0
+        while True:
+            if (found := ground.find(names, table, want=want)) is not None:
+                return found, table
+            if time.monotonic() >= end:
+                if optional:
+                    return None, table
+                if looked < LOOKS and len(getattr(table, "elements", ())) >= 8:
+                    looked += 1
+                    end = time.monotonic() + SETTLE_S
+                    await self._roll(1)
+                else:
+                    raise Stuck(f"I could not find “{instant_words.short(names[0], 40)}”{self._where()}")
+            table = await self.table(newer=True)
+
+    def _where(self) -> str:
+        app = self.s.working_app
+        return f" in {app}" if app else " on the screen"
+
+    async def _roll(self, way: int) -> None:
+        frame = self.s.ring.newest()
+        if frame is None:
+            raise Stuck("There is no picture of the screen")
+        await self.line(f"scroll {frame.width // 2} {frame.height // 2} 0 {way * round(frame.height * 0.6)}")
+
+    def _plain(self, place: ground.Found, text: str) -> bool:
+        """What the user asked to have written is only text there: a line
+        break sends nothing in a document, and there is none anywhere else.
+        The rules on what may be typed at all still hold."""
+        return self.user and (element_role(place.el) == "document" or plain_line(text))
+
+    def focused(self, table) -> ground.Found | None:
+        """The place one writes in: where the keyboard is, when the client
+        says so, else the only one the app has."""
+        focus = self.s.state.get("ax_focus")
+        if isinstance(focus, dict) and table is not None:
+            title, role = str(focus.get("title") or ""), str(focus.get("role") or "")
+            same = [
+                ground.Found(n, el, 1.0)
+                for n, el in table.elements.items()
+                if element_role(el) == role and element_name(el) == title and role in ground.FIELDS
+            ]
+            if len(same) == 1:
+                return same[0]
+        return ground.field(table)
+
+    @staticmethod
+    def same(place: ground.Found, table) -> ground.Found | None:
+        for n, el in table.elements.items() if table is not None else ():
+            if element_role(el) == element_role(place.el) and element_name(el) == place.name:
+                return ground.Found(n, el, 1.0)
+        return None
+
+    async def ask_model(self, messages, doing: str, most: int = lite.WRITE_TOKENS, stop: tuple[str, ...] = ()) -> str:
+        """The model's answer. `doing`: for the code's reader, what for."""
+        if self.provider is None:
+            raise Stuck("This needs a model. Pick one in Settings > Model")
+        await self.s.label("Thinking")
+        more = {"stop": stop} if stop and isinstance(self.provider, OllamaLocal) else {}
+        text = ""
+        async for chunk in self.provider.stream(messages, images=[], max_tokens=most, **more):
+            text += chunk
+        text = lite.clean(text)
+        if not text:
+            raise ProviderError("the model wrote nothing")
+        return text
+
+
+class _Again(Exception):
+    """The control changed under the line: look again."""
+
+
+class Question(Exception):
+    """The job needs a word from the user."""
+
+
+def _key(name: str) -> str | None:
+    """ "enter", "ctrl+s": a key, not the name of a control."""
+    s = re.sub(r"\s*\+\s*", "+", name.strip().lower())
+    s = re.sub(r"^(?:the\s+)|\s+key$", "", s)
+    if not re.fullmatch(r"[\w+\-=\[\];',./\\`]+", s) or (len(s) == 1 and s.isalnum()):
+        return None
+    return s if parse_combo(s) else None
+
+
+def _chord(line: str) -> str:
+    return instant_words.keys(tuple(parse_combo(line) or (line,)))
+
+
+def _parts(text: str, most: int) -> list[str]:
+    """`text` in pieces a line may carry, cut between words."""
+    out = []
+    while len(text) > most:
+        cut = max(text.rfind("\n", 0, most), text.rfind(" ", 0, most))
+        cut = cut + 1 if cut > most // 2 else most
+        out.append(text[:cut])
+        text = text[cut:]
+    return [*out, text] if text else out
+
+
+def _fitting_mail(to: str, subject: str, body: str) -> str:
+    """The draft's address, cut where an `open` line ends."""
+    from ..commands import MAX_OPEN_CHARS
+
+    link = recipes.mail_link(to, subject, body)
+    while len(link) > MAX_OPEN_CHARS and body:
+        body = body[: max(0, len(body) - max(8, (len(link) - MAX_OPEN_CHARS) // 3))].rstrip()
+        link = recipes.mail_link(to, subject, body)
+    return link
+
+
+_NO_RESULT = re.compile(
+    r"^(?:home|search|menu|guide|filters?|settings|sign in|share|shorts|subscriptions|library|history|explore|images|videos|news|maps"
+    r"|more|tools|next|previous|back|skip.*|cart|account.*|notifications?|create|upload|close)$",
+    re.I,
+)
+
+
+def first_result(words: str, table) -> ground.Found | None:
+    """The first link or entry of a page of results about `words`."""
+    if table is None:
+        return None
+    wanted = set(ground.key_words(words))
+    best = None
+    for n, el in table.elements.items():
+        name = element_name(el)
+        if element_role(el) not in ("link", "row", "cell", "button") or len(name) < 8 or _NO_RESULT.match(name.strip()):
+            continue
+        if re.search(r"\b(?:sponsored|advert(?:isement)?)\b", name, re.I):
+            continue
+        shared = len(wanted & set(ground.key_words(name))) / max(1, len(wanted))
+        # The whole title, not the word in a chip or a suggestion.
+        if shared >= 0.5 and ground.close(words, name) < 0.97 and (best is None or shared > best.score + 0.34):
+            best = ground.Found(n, el, shared)
+    return best
+
+
+def _dialogs(table) -> set[str]:
+    return {text for el in table.elements.values() if (text := element_dialog(el))} if table is not None else set()
+
+
+_FRAME_BUTTONS = frozenset({"close", "minimize", "maximize", "restore", "help", "system"})
+
+
+def _question(dialog: str, table) -> str:
+    """A dialog's words and its answers: "“Replace it?” Say yes or no"."""
+    here = [el for el in table.elements.values() if element_dialog(el) == dialog]
+    if any(element_role(el) in ground.FIELDS for el in here):
+        return ""  # a window to fill in
+    answers = [
+        element_name(el)
+        for el in here
+        if element_role(el) == "button"
+        and el.get("enabled") is not False
+        and ground.plain(element_name(el)) not in _FRAME_BUTTONS | {""}
+    ]
+    if not 1 <= len(answers) <= 4:
+        return ""
+    words = " ".join(element_name(el) for el in here if element_role(el) in ("text", "statictext")) or dialog
+    said = [f"“{instant_words.short(ground.DROP.sub('', name), 30)}”" for name in answers]
+    ways = said[0] if len(said) == 1 else f"{', '.join(said[:-1])} or {said[-1]}"
+    return f"“{instant_words.short(' '.join(words.split()), 150)}” Say {ways}."
+
+
+def _not_field(name: str, table) -> ground.Found | None:
+    """The entry by this name, not the search field that now holds it."""
+    for f in ground.ranked([name], table):
+        if element_role(f.el) not in ground.FIELDS and f.score >= ground.SURE:
+            return f
+    return None
+
+
+async def _planned(doer: Doer, s, t) -> tuple[Step, ...]:
+    """The steps for a request nobody knew: the control it names when there is
+    one, else what the small model writes and can be believed."""
+    table = await doer.table() if not doer.dry else s.elements.latest
+    if (known := recipes.named(t.title, table)) is not None:
+        return (known,)
+    if doer.provider is None:
+        raise Stuck("This needs a model. Pick one in Settings > Model")
+    app = s.working_app
+    asked = lite.planning(t.title, app=app, table=table, earlier=s.history, platform=s.platform)
+    text = await doer.ask_model(asked, "plans it", lite.PLAN_TOKENS, stop=("\n\n",))
+    plan: list[Step] = []
+    for line in text.splitlines():
+        if lite.ended(line):
+            break
+        plan += lite.steps(line)
+    good = lite.sensible(merge(tuple(plan)), t.title, app)
+    if not good:
+        raise Stuck(lite.TOO_HARD)
+    return tuple(good)
+
+
+async def run(s, t, steps: tuple[Step, ...] | None, *, user: bool = False, decider=None, provider=None) -> None:
+    """Do `steps` as task `t` of session `s`; None: the model says which."""
+    from .session import acting_code, failure_message, slow_local_hint, with_hint
+
+    doer = Doer(s, t, user=user, decider=decider, provider=provider)
+    status, code, problem = "done", "steps", ""
+    try:
+        await s.publish_tasks()
+        async with asyncio.timeout(s.cfg.max_seconds):
+            await s.fresh(allow_held=True)
+            if steps is None:
+                await s.label("Thinking")
+                steps = await _planned(doer, s, t)
+            for step in steps:
+                await doer.do(step)
+            if question := await doer.asks():
+                raise Question(question)
+        done = steps[-1].then if steps and steps[-1].then and not doer.dry else _sentence(doer.did)
+        s.tasks.note(f"Dry run: would {', then '.join(doer.did)}" if doer.dry else done, t.id)
+        s.remember(t, done)
+        last = steps[-1] if steps else None
+        if last is not None and last.do in ("look", "mail") and not doer.dry:
+            await s.emit("say", text=doer.did[-1])
+    except Question as exc:
+        s.asked.add(t.id)
+        s.tasks.note(str(exc), t.id)
+        s.remember(t, f"asked: {exc}")
+        await s.emit("say", text=str(exc))
+    except Stuck as exc:
+        status, problem = "stopped", str(exc)
+    except AgentActing as exc:
+        status, code, problem = "stopped", acting_code(exc), str(exc)
+    except TimeoutError:
+        status = code = "timeout"
+        problem = with_hint("Task exceeded its time limit", slow_local_hint(s.cfg, s.platform))
+    except asyncio.CancelledError:
+        await s._cancelled_job(t)
+        raise
+    except ProviderError as exc:
+        status = code = "error"
+        name = str(getattr(provider, "name", "") or "the model")[:80]
+        problem = failure_message(RunResult("error", error=error_text(exc), failed_model=name))
+    except Exception as exc:
+        status = "error"
+        await s.task_crashed(t, exc)
+    if problem:
+        problem = problem if problem.endswith((".", "!", "?")) else problem + "."
+        if doer.did:
+            problem = f"{_sentence(doer.did)}. Then it stopped: {problem}"
+        s.stopped.add(t.id)
+        s.tasks.note(problem[:300], t.id)
+        s.remember(t, f"not finished; {problem}")
+        await s.emit("error", code=code, message=problem[:300])
+    await _over(s, t, status, "steps", len(doer.timings))
+
+
+async def answer(s, t, provider) -> None:
+    """Answer a question with the small model: the card grows as it writes."""
+    from . import texts
+    from .session import NoModel, failure_message, slow_local_hint, with_hint
+
+    status = code = "done"
+    problem = ""
+    try:
+        await s.publish_tasks()
+        await s.label("Thinking")
+        async with asyncio.timeout(s.cfg.max_seconds):
+            b = s.brain(model=NoModel())
+            b.task, b.users_own_lines = t.title, True
+            card = texts._Card(s, b)
+            asked = lite.answering(t.title, s.answers, s.platform, s.working_app)
+            text, cut = await texts.write(provider, asked, lite.ANSWER_TOKENS, card)
+            text = lite.clean(text) + (" …" if cut and not text.endswith((".", "!", "?")) else "")
+            s.answered(t.title, text)
+            if card.draws:
+                await card.show(text.removesuffix(" …") + ("…" if text.endswith(" …") else ""))
+            else:
+                await s.emit("say", text=text)
+        s.remember(t, text)
+        s.tasks.note(instant_words.short(text, 200), t.id)
+    except TimeoutError:
+        status = code = "timeout"
+        problem = with_hint("Task exceeded its time limit", slow_local_hint(s.cfg, s.platform))
+    except asyncio.CancelledError:
+        await s._cancelled_job(t)
+        raise
+    except Exception as exc:
+        status = code = "error"
+        problem = failure_message(RunResult("error", error=error_text(exc), failed_model=provider.name[:80]))
+    if problem:
+        s.stopped.add(t.id)
+        s.tasks.note(problem[:300], t.id)
+        await s.emit("error", code=code, message=problem[:300])
+    await _over(s, t, status, "question")
+
+
+async def said(s, t, text: str) -> None:
+    """Show a result that took no model."""
+    await s.publish_tasks()
+    await s.emit("say", text=text)
+    s.answered(t.title, text)
+    s.remember(t, text)
+    s.tasks.note(text[:200], t.id)
+    await _over(s, t, "done", "sum")
+
+
+async def _over(s, t, status: str, what: str, commands: int = 0) -> None:
+    if s.telemetry:
+        s.telemetry.event("run_done", status=status, summary=what, turns=0, commands=commands)
+    s.tasks.done(t.id)
+    s.current = None
+    await s.publish_tasks()
+    await s.label("Listening")
+
+
+def _sentence(parts: list[str]) -> str:
+    return ". ".join(p.rstrip(".") for p in parts if p)
+
+
+def merge(steps: tuple[Step, ...]) -> tuple[Step, ...]:
+    """A field pressed and then typed into is one step."""
+    out: list[Step] = []
+    for step in steps:
+        if (
+            step.do == "type"
+            and out
+            and out[-1].do == "press"
+            and len(out[-1].names) == 1
+            and not _key(out[-1].names[0])
+        ):
+            out[-1] = replace(out[-1], do="fill", text=step.text)
+        else:
+            out.append(step)
+    return tuple(out)

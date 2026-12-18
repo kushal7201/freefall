@@ -16,15 +16,22 @@ from __future__ import annotations
 
 import array
 import math
+import sys
 from dataclasses import dataclass, field
 
 
 def rms_dbfs(pcm: bytes) -> float:
-    s = array.array("h")
-    s.frombytes(pcm[: len(pcm) // 2 * 2])
-    if not s:
-        return -120.0
-    acc = sum(x * x for x in s) / len(s)
+    # Hands-free measures every sample it hears. NumPy does that at no cost
+    # worth naming; it is there whenever a speech model runs on this computer,
+    # and is not imported for this alone.
+    np = sys.modules.get("numpy")
+    if np is not None:
+        x = np.frombuffer(pcm, np.int16, len(pcm) // 2).astype(np.float32)
+        acc = float(np.dot(x, x)) / len(x) if len(x) else 0.0
+    else:
+        s = array.array("h")
+        s.frombytes(pcm[: len(pcm) // 2 * 2])
+        acc = sum(x * x for x in s) / len(s) if s else 0.0
     if acc <= 0:
         return -120.0
     return 20 * math.log10(math.sqrt(acc) / 32768.0)
@@ -49,6 +56,7 @@ class EnergyVAD:
     noise_steady_db: float = 6.0  # and within this range of levels the whole time
     max_utterance_s: float = 20.0
     noise_db: float = -60.0
+    loud: bool = False  # the last chunk was as loud as speech
     _voiced_samples: int = 0
     _silent_samples: int = 0
     _steady_samples: int = 0  # how long the sound has been steady and quiet
@@ -72,7 +80,7 @@ class EnergyVAD:
         samples = len(pcm) // 2
         self._total_samples += samples
         db = rms_dbfs(pcm)
-        voiced = db > max(self.min_db, self.noise_db + self.margin_db)
+        voiced = self.loud = db > max(self.min_db, self.noise_db + self.margin_db)
         if not voiced and not self._active:
             self.noise_db = 0.95 * self.noise_db + 0.05 * db
         out: list[VADEvent] = []
@@ -111,6 +119,11 @@ class EnergyVAD:
             self._buf = bytearray()
             self._pre = []
         return out
+
+    @property
+    def active(self) -> bool:
+        """Between a start and its end."""
+        return self._active
 
     def utterance(self) -> bytes:
         """The open utterance so far (pre-roll included), or b"" between utterances."""

@@ -90,3 +90,55 @@ def test_code_fences_and_flush():
     out = parse_all(text)
     assert [c.verb for c in out] == ["click", "press", "done"]
     assert [c.index for c in out] == [0, 1, 2]
+
+
+# ------------------------------------------------------------------ system lines
+def test_system_lines_are_read_and_written_one_way():
+    for line, args, raw in (
+        ("system volume up", {"what": "volume", "how": "up", "n": 10}, "system volume up 10"),
+        ("System Volume Set 40%", {"what": "volume", "how": "set", "n": 40}, "system volume set 40"),
+        ("system brightness down 5", {"what": "brightness", "how": "down", "n": 5}, "system brightness down 5"),
+        ("system mute", {"what": "mute", "how": "toggle"}, "system mute toggle"),
+        ("system media pause", {"what": "media", "how": "play"}, "system media play"),
+        ("system window LEFT", {"what": "window", "how": "left"}, "system window left"),
+        ("- system lock", {"what": "lock"}, "system lock"),
+        ("system timer cancel", {"what": "timer", "how": "cancel"}, "system timer cancel"),
+        (
+            'system timer 600 "check the  oven"',
+            {"what": "timer", "how": "start", "seconds": 600, "label": "check the oven"},
+            'system timer 600 "check the oven"',
+        ),
+        ("system timer 90", {"what": "timer", "how": "start", "seconds": 90, "label": ""}, "system timer 90"),
+    ):
+        p = cmd(line)
+        assert (p.verb, p.args, p.raw) == ("system", args, raw), line
+        assert cmd(p.raw).args == args, "the written line reads back the same"
+
+
+def test_a_malformed_system_line_never_becomes_another():
+    for line in (
+        "system volume",
+        "system volume loud",
+        "system volume set",
+        "system volume set 101",
+        "system volume up -5",
+        "system mute maybe",
+        "system window",
+        "system lock the door",
+        "system shutdown now",
+        "system timer",
+        "system timer 0",
+        "system timer 86401",
+        "system timer soon",
+        'system timer 60 "oops',
+        f'system timer 60 "{"x" * 81}"',
+    ):
+        assert isinstance(parse_line(line), Rejected), line
+    for line in ("system", "system settings are open", "System restart required", "systems lock"):
+        assert parse_line(line) is None, f"prose: {line}"
+
+
+def test_system_lines_act_and_guide_never_sees_them():
+    from freefall.commands import GUIDE_VERBS, MUTATING
+
+    assert "system" in MUTATING and "system" not in GUIDE_VERBS

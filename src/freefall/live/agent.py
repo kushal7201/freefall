@@ -345,8 +345,9 @@ class LiveAgent:
             t.cancel()
         return cancelled
 
-    def feed_audio(self, pcm: bytes) -> None:
-        """Client mic PCM16 24 kHz. Never blocks the receive loop."""
+    def feed_audio(self, pcm: bytes, ts: float | None = None) -> None:
+        """Client mic PCM16 24 kHz, `ts` its clock when it was sent. Never
+        blocks the receive loop."""
         try:
             self.audio_q.put_nowait(pcm)
         except asyncio.QueueFull:

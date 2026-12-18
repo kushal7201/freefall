@@ -23,11 +23,11 @@
   },
   "x-modes": ["dry-run", "background", "drive", "guide"],
   "x-default-mode": "dry-run",
-  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines"],
+  "x-capabilities": ["ax.query", "ax.elements", "ax.follow", "live", "voice.out", "draw", "draw.visible", "routines", "open", "system", "text.read"],
   "x-client-errors": ["stale_target", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "background_focus", "bad_command", "draw_limit", "draw_secure_field", "draw_paused"],
-  "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop", "overlay"],
+  "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop", "overlay", "system"],
   "x-draw": {
-    "description": "Drawing on the user's screen: shapes, ink and the written answer card, sent as ordinary computer.commands lines (acknowledged with observed.via overlay, never posting input) in every mode, Guide included. The brain sends the lines below only to clients whose session.create capabilities include draw; without it only point and the four v1 lines (circle X Y R, arrow X1 Y1 X2 Y2, highlight X Y W H, clear) go out. draw.visible: the client lets its drawing layer into the frames it sends, so the model sees its own marks. Coordinates are frame pixels; #N is an element of the named table (WireCommand.element) and the drawing follows that element. The macOS client implements all of it.",
+    "description": "Drawing on the user's screen: shapes, ink and the written answer card, sent as ordinary computer.commands lines (acknowledged with observed.via overlay, never posting input) in every mode, Guide included. The brain sends the lines below only to clients whose session.create capabilities include draw; without it only point and the four v1 lines (circle X Y R, arrow X1 Y1 X2 Y2, highlight X Y W H, clear) go out. draw.visible: the client lets its drawing layer into the frames it sends, so the model sees its own marks. Coordinates are frame pixels; #N is an element of the named table (WireCommand.element) and the drawing follows that element. The macOS client and the Windows app implement it.",
     "lines": [
       "box X Y W H [\"label\"] | box #N [\"label\"]   (highlight is the same shape)",
       "circle X Y R [\"label\"] | circle #N",
@@ -59,9 +59,26 @@
     },
     "user": "One Esc clears every drawing (draw.event cleared); Esc twice still stops everything. A click on a drawing's outline, label or close button dismisses it; its context menu erases it or every drawing in its window. Drawings on a window or element follow it when it moves (draw.event moved).",
     "x-todo": {
-      "windows": "TODO: not implemented; the Windows client does not send draw, so it only gets point and the v1 lines (which it acknowledges as no input).",
-      "linux": "TODO: not implemented; same as Windows."
+      "windows": "The app draws (clients/windows/APP.md). The headless client has no overlay and does not send draw, so it only gets point and the v1 lines (which it acknowledges as no input).",
+      "linux": "TODO: not implemented; same as the headless Windows client."
     }
+  },
+  "x-system": {
+    "description": "Settings and commands of the computer itself, done by the OS and not with keys or clicks: ordinary computer.commands lines, acknowledged with observed.via system. The brain sends them only to clients whose session.create capabilities include system. They carry no coordinates and need no frame. Never in Guide mode; in dry-run the client runs nothing and answers via dry-run.",
+    "lines": [
+      "system volume up [N] | system volume down [N] | system volume set N          (percent points, 0-100; up and down without N: 10)",
+      "system brightness up [N] | system brightness down [N] | system brightness set N",
+      "system mute on | system mute off | system mute toggle                        (without a word: toggle)",
+      "system media play | system media next | system media previous | system media stop   (play also pauses; pause is read as play)",
+      "system window minimize | maximize | restore | close | left | right | next    (the window of the app worked in; left and right: half the screen; next: the window behind it, as Alt+Tab)",
+      "system desktop                                                                (minimize everything, or bring it back)",
+      "system screenshot                                                             (the whole screen, to Pictures and the clipboard)",
+      "system lock | system sleep | system restart | system shutdown | system signout",
+      "system battery                                                                (answer in observed.text)",
+      "system timer SECONDS [\"label\"] | system timer cancel                         (1 second to 24 hours; the label up to 80 characters on one line)"
+    ],
+    "asks_first": "The brain asks the user (confirm.request) before sleep, restart, shutdown, signout and window close; restart, shutdown and signout also when confirmations are off. A rule of the safety gate, not a score: nothing on the screen and nothing a model writes changes it.",
+    "observed": "observed.text: one short line for the user with what happened (\"Volume 40 %\", \"Screenshot saved in Pictures\", \"Battery 63 %\"). The brain shows it as the result of the request and tells a planning model."
   },
   "$ref": "#/$defs/Envelope",
   "$defs": {
@@ -73,10 +90,10 @@
         "type": {"enum": [
           "session.create", "input.text.append", "input.audio.end", "computer.command.results", "computer.input.nack",
           "task.activate", "task.dismiss", "task.finish", "confirm.reply", "client.state", "media.frame.meta",
-          "live.start", "live.stop", "ax.result", "ax.elements", "memory.set", "answer.insert", "draw.event", "routines.set",
+          "live.start", "live.stop", "ax.result", "ax.elements", "text.result", "memory.set", "answer.insert", "draw.event", "routines.set",
           "session.created", "computer.label.updated", "computer.commands", "computer.safety.started",
           "computer.safety.finished", "confirm.request", "ink.draw", "say", "task.updated", "clock.report", "error",
-          "live.state", "live.transcript", "live.activity", "ax.query"
+          "live.state", "live.transcript", "live.activity", "ax.query", "text.query"
         ]},
         "id": {"type": "string", "minLength": 1, "maxLength": 128},
         "session": {"type": ["string", "null"], "maxLength": 128},
@@ -86,7 +103,7 @@
       "allOf": [
         {"if": {"properties": {"type": {"const": "session.create"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/SessionCreate"}}}},
         {"if": {"properties": {"type": {"const": "input.text.append"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/InputTextAppend"}}}},
-        {"if": {"properties": {"type": {"const": "input.audio.end"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/Empty"}}}},
+        {"if": {"properties": {"type": {"const": "input.audio.end"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/InputAudioEnd"}}}},
         {"if": {"properties": {"type": {"const": "computer.command.results"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/CommandResults"}}}},
         {"if": {"properties": {"type": {"const": "computer.input.nack"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/InputNack"}}}},
         {"if": {"properties": {"type": {"enum": ["task.activate", "task.dismiss", "task.finish"]}}}, "then": {"properties": {"data": {"$ref": "#/$defs/TaskAction"}}}},
@@ -97,6 +114,7 @@
         {"if": {"properties": {"type": {"const": "live.stop"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/Empty"}}}},
         {"if": {"properties": {"type": {"const": "ax.result"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/AXResult"}}}},
         {"if": {"properties": {"type": {"const": "ax.elements"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/AXElements"}}}},
+        {"if": {"properties": {"type": {"const": "text.result"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/TextResult"}}}},
         {"if": {"properties": {"type": {"const": "memory.set"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/MemorySet"}}}},
         {"if": {"properties": {"type": {"const": "routines.set"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/RoutinesSet"}}}},
         {"if": {"properties": {"type": {"const": "answer.insert"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/AnswerInsert"}}}},
@@ -114,7 +132,8 @@
         {"if": {"properties": {"type": {"const": "live.state"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveState"}}}},
         {"if": {"properties": {"type": {"const": "live.transcript"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveTranscript"}}}},
         {"if": {"properties": {"type": {"const": "live.activity"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveActivity"}}}},
-        {"if": {"properties": {"type": {"const": "ax.query"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/AXQuery"}}}}
+        {"if": {"properties": {"type": {"const": "ax.query"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/AXQuery"}}}},
+        {"if": {"properties": {"type": {"const": "text.query"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/TextQuery"}}}}
       ]
     },
     "BrainEnvelope": {
@@ -122,9 +141,19 @@
       "required": ["type", "id", "session", "ts", "data"]
     },
     "Empty": {
-      "x-events": ["input.audio.end", "live.stop"], "x-direction": "client-to-brain",
+      "x-events": ["live.stop"], "x-direction": "client-to-brain",
       "type": "object", "additionalProperties": false, "properties": {},
       "examples": [{}]
+    },
+    "InputAudioEnd": {
+      "x-events": ["input.audio.end"], "x-direction": "client-to-brain",
+      "description": "Push to talk was released. pointer: where the user's pointer was at that moment, in global points (pixels on Windows): a spoken \"click\" lands there and a spoken scroll goes to what is under it.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "pointer": {"type": "object", "required": ["x", "y"], "additionalProperties": false,
+                    "properties": {"x": {"type": "number"}, "y": {"type": "number"}}}
+      },
+      "examples": [{}, {"pointer": {"x": 600, "y": 400}}]
     },
     "Rect": {"type": "array", "items": {"type": "integer"}, "minItems": 4, "maxItems": 4},
     "Size": {"type": "array", "items": {"type": "integer", "minimum": 0}, "minItems": 2, "maxItems": 2},
@@ -143,11 +172,11 @@
         "mode": {"enum": ["dry-run", "background", "drive", "guide"]},
         "input_backend": {"type": "string", "maxLength": 64},
         "target_app": {"type": ["string", "null"], "maxLength": 256},
-        "capabilities": {"type": "array", "items": {"type": "string"}},
+        "capabilities": {"type": "array", "items": {"type": "string"}, "description": "What the client can do beyond v1 (x-capabilities); the brain sends what needs one only to a client that names it. ax.query answers ax.query, ax.elements pushes element tables of target_app, ax.follow pushes them of the app worked in when there is no target_app, text.read answers text.query, open runs open \"NAME\" lines (the macOS app runs them without saying so), system runs system lines (x-system), draw and draw.visible: x-draw, live and voice.out: Live mode, routines: routines.set."},
         "drive_consent": {"type": "boolean"},
         "capture": {"enum": ["screen", "app"]},
         "confirmations": {"type": "boolean"},
-        "platform": {"enum": ["macos", "windows", "linux"], "description": "The keyboard the planner writes for: ctrl shortcuts on windows and linux, cmd on macos. Absent: the brain assumes its own OS."},
+        "platform": {"enum": ["macos", "windows", "linux"], "description": "The keyboard the planner writes for (ctrl shortcuts on windows and linux, cmd on macos) and the words of messages to the user. Absent: the brain assumes its own OS."},
         "app_notes": {"type": "boolean"},
         "owner_nonce": {"type": "string", "pattern": "^[A-Za-z0-9]{32,128}$", "description": "Fresh per session, from the app that started the brain only."},
         "owner_proof": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "hex HMAC-SHA256(owner token, \"freefall owner app\\n\" + owner_nonce). The token itself is never sent."}
@@ -230,7 +259,7 @@
     },
     "DrawEvent": {
       "x-events": ["draw.event"], "x-direction": "client-to-brain", "x-swift": "DrawEvent",
-      "description": "Something happened to the model's drawings that it did not do: the user cleared them (Esc, menu) or dismissed one, a drawing moved with its window or element (look again before clicking), or the user paused or resumed drawing. The brain turns it into one feedback line for the planner. ids are the drawings' @ids, when they had one. Only from clients with the draw capability. TODO: Windows and Linux.",
+      "description": "Something happened to the model's drawings that it did not do: the user cleared them (Esc, menu) or dismissed one, a drawing moved with its window or element (look again before clicking), or the user paused or resumed drawing. The brain turns it into one feedback line for the planner. ids are the drawings' @ids, when they had one. Only from clients with the draw capability. TODO: Linux.",
       "type": "object", "required": ["kind"], "additionalProperties": false,
       "properties": {
         "kind": {"enum": ["cleared", "dismissed", "moved", "paused", "resumed"]},
@@ -253,9 +282,9 @@
         "ok": {"type": "boolean"},
         "at": {"type": "number", "description": "Client clock (the session ts clock) when the OS event was posted."},
         "error": {"type": "string"},
-        "observed": {"type": "object"}
+        "observed": {"type": "object", "description": "What the client saw itself do. via: how (x-observed-via, or workspace for an app the macOS client opened). planned: the events of a dry run. open: what an open line opened (app, folder, url, draft); opened_app: the app's name as the user knows it. text: one short line for the user, at most 200 printable characters (\"Volume 40 %\", \"Screenshot saved in Pictures\"); the brain shows it as the result of the request."}
       },
-      "examples": [{"cmd_id": "0002", "ok": false, "at": 2.5, "error": "stale_target"}]
+      "examples": [{"cmd_id": "0002", "ok": false, "at": 2.5, "error": "stale_target"}, {"cmd_id": "0005", "ok": true, "at": 3.5, "observed": {"via": "system", "text": "Volume 40 %"}}, {"cmd_id": "0006", "ok": true, "at": 4.5, "observed": {"via": "system", "open": "app", "opened_app": "Notepad"}}]
     },
     "InputNack": {
       "x-events": ["computer.input.nack"], "x-direction": "client-to-brain", "x-swift": "InputNack",
@@ -281,7 +310,7 @@
     },
     "ClientState": {
       "x-events": ["client.state"], "x-direction": "client-to-brain", "x-swift": "ClientState",
-      "description": "Sent on change. With a target app, frontmost_app is the target's name or null: another app's name is never sent.",
+      "description": "Sent on change. With a target app, frontmost_app is the target's name or null: another app's name is never sent. Without one it is the app in front; from a client with ax.follow, the app input goes to (the one the newest ax.elements table is of), also while it sits behind the window in front.",
       "type": "object", "required": ["held", "pointer"], "additionalProperties": false,
       "properties": {
         "held": {"type": "array", "items": {"type": "string"}},
@@ -358,9 +387,10 @@
     },
     "AXElements": {
       "x-events": ["ax.elements"], "x-direction": "client-to-brain", "x-swift": "AXElements",
-      "description": "Only from a client bound to one target app (pid plus start time).",
+      "description": "Only from a client bound to one target app (pid plus start time), or, without one, from a client with the ax.follow capability: then the tables are of the app worked in and app names it. A table of another app than the last one replaces everything known.",
       "type": "object", "required": ["table", "frame_seq", "frame"], "additionalProperties": false,
       "properties": {
+        "app": {"type": "string", "minLength": 1, "maxLength": 256, "description": "The app the table is of, as the user knows it (printable, one line). Always sent with ax.follow."},
         "table": {"type": "string"},
         "frame_seq": {"type": "integer", "minimum": 0, "maximum": 4294967295},
         "frame": {"$ref": "#/$defs/Size"},
@@ -368,7 +398,19 @@
         "truncated": {"type": "boolean"},
         "unchanged": {"type": "boolean"}
       },
-      "examples": [{"table": "t1", "frame_seq": 17, "frame": [1280, 800], "elements": [{"n": 1, "role": "button", "title": "Search", "x": 700, "y": 130, "w": 68, "h": 28}]}]
+      "examples": [{"table": "t1", "frame_seq": 17, "frame": [1280, 800], "elements": [{"n": 1, "role": "button", "title": "Search", "x": 700, "y": 130, "w": 68, "h": 28}]}, {"app": "Notepad", "table": "t2", "frame_seq": 18, "frame": [1280, 800], "elements": []}]
+    },
+    "TextResult": {
+      "x-events": ["text.result"], "x-direction": "client-to-brain", "x-capability": "text.read",
+      "description": "Answer to text.query. Only from a client with the text.read capability. text: what the user selected, or the document's readable text, at most the asked number of characters; null (or absent) when nothing is selected or the app does not say. Never the content of a password field. app: the app it was read from; in Private mode always the target app, and nothing is read from another one. truncated: there was more.",
+      "type": "object", "required": ["query_id"], "additionalProperties": false,
+      "properties": {
+        "query_id": {"type": "string"},
+        "app": {"type": ["string", "null"], "maxLength": 256},
+        "text": {"type": ["string", "null"], "maxLength": 20000},
+        "truncated": {"type": "boolean"}
+      },
+      "examples": [{"query_id": "text_1", "app": "Notepad", "text": "The meeting is on Friday.", "truncated": false}, {"query_id": "text_2", "app": null, "text": null, "truncated": false}]
     },
 
     "SessionCreated": {
@@ -535,6 +577,17 @@
       "type": "object", "required": ["query_id"], "additionalProperties": false,
       "properties": {"query_id": {"type": "string"}, "app": {"type": ["string", "null"]}},
       "examples": [{"query_id": "ax_1"}]
+    },
+    "TextQuery": {
+      "x-events": ["text.query"], "x-direction": "brain-to-client", "x-capability": "text.read",
+      "description": "Read text for a request about it (\"summarize this page\", \"fix the grammar\"). Only sent to clients whose session.create capabilities include text.read, and only for a request the user made in the app. what: selection, the text the user selected, or document, the readable text of the document or page of the app worked in (the target app in Private mode). max: the most characters to send back. Answer with text.result, also when there is nothing to read; reading must not change the selection, the focus or the clipboard.",
+      "type": "object", "required": ["query_id", "what", "max"], "additionalProperties": false,
+      "properties": {
+        "query_id": {"type": "string"},
+        "what": {"enum": ["selection", "document"]},
+        "max": {"type": "integer", "minimum": 200, "maximum": 20000}
+      },
+      "examples": [{"query_id": "text_1", "what": "selection", "max": 1500}, {"query_id": "text_2", "what": "document", "max": 6000}]
     }
   }
 }

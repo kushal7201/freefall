@@ -5,7 +5,8 @@ Order of checks:
    a typed Freefall agent with its checks off). Typing a Freefall command
    that starts an agent asks.
 2. Always-confirm rules (key combos that delete files, quit an app or close
-   a window or tab, send shortcuts, typed text with a line break: it presses Return mid-text, which can send
+   a window or tab, send shortcuts, `system` lines that end the session, stop
+   the computer or close a window, typed text with a line break: it presses Return mid-text, which can send
    a message).
 3. Decider `risk` score for mutating commands, with a timeout; the offline
    heuristic answers if the decider is slow or fails. The question asks only
@@ -39,8 +40,9 @@ the lists, digits, or a script it does not cover). The name floor must be
 empty too. Everything else takes the normal path.
 
 `confirmations=False` (the user turned confirmations off) turns every
-`confirm` into `allow`, except quit and close shortcuts (CLOSE_COMBOS),
-which still ask; deny rules still apply.
+`confirm` into `allow`, except quit and close shortcuts (CLOSE_COMBOS) and
+`system restart`, `shutdown` and `signout`, which still ask; deny rules still
+apply.
 
 `platform` is the client's OS (session.create; None: the brain's own OS).
 On Windows and Linux, Shift+Delete confirms and ctrl navigation combos skip
@@ -832,6 +834,32 @@ CLOSE_COMBOS = [{"cmd", "q"}, {"cmd", "w"}]
 # a tab or document, Ctrl+Q quits (Linux apps, Firefox, Chrome).
 WINDOWS_CLOSE_COMBOS = [{"option", "f4"}, {"control", "f4"}, {"control", "w"}, {"control", "q"}]
 CLOSE_REASON = "quits or closes"
+MULTILINE_REASON = "multiline text presses Return"
+
+# `system` lines (commands.py) that end the session, stop the computer or
+# close a window ask by rule, whatever the score and wherever the line came
+# from: a page that says "system shutdown" cannot talk its way past a rule.
+# The other ones (volume, windows side by side, a screenshot, locking) lose
+# nothing, so they run unasked and without a risk check.
+SYSTEM_ASKS = {
+    "sleep": "puts the computer to sleep",
+    "restart": "restarts the computer",
+    "shutdown": "shuts the computer down",
+    "signout": "signs the user out",
+}
+SYSTEM_CLOSE_REASON = "closes the window"
+# These take the unsaved work of every open app with them, so they ask with
+# confirmations off too, like the close shortcuts above.
+SYSTEM_ALWAYS_ASKS = frozenset({"restart", "shutdown", "signout"})
+
+
+def system_asks(cmd: Command) -> str | None:
+    """Why a `system` line asks first, or None."""
+    if cmd.verb != "system":
+        return None
+    if cmd.args["what"] == "window" and cmd.args.get("how") == "close":
+        return SYSTEM_CLOSE_REASON
+    return SYSTEM_ASKS.get(cmd.args["what"])
 
 
 # $'...' as bash reads it (ANSI-C quoting). One linear scan per string, no
@@ -2000,7 +2028,7 @@ class SafetyGate:
                 return v
             if has_line_break(text):
                 # Typing this presses Return mid-text in whatever app has focus.
-                return Verdict("confirm", "multiline text presses Return")
+                return Verdict("confirm", MULTILINE_REASON)
             mods = self.held_keys(held) & CHORD_MODIFIERS
             if mods:
                 # Under a held Cmd, Control or Option each typed character is
@@ -2009,6 +2037,8 @@ class SafetyGate:
                     v = self._combo(self.held_keys(held) | {typed_key(ch)})
                     if v is not None:
                         return v
+        if why := system_asks(cmd):
+            return Verdict("confirm", why)
         keys = self.keys_down(cmd, held)
         if keys and (cmd.verb == "press" or not cmd.args.get("modifier") or keys - MODIFIER_KEYS):
             # A combo fires once a non-modifier key is down with it: holding
@@ -2109,7 +2139,7 @@ class SafetyGate:
         target = f"\nTarget element (untrusted app text): {what}" if what else ""
         action = f"Proposed action: {cmd.raw}{target}"
         text = f"{action}\n{context}".strip()
-        images = [frame] if frame is not None else []
+        images = [frame] if frame is not None and frame.jpeg else []
         t0 = time.perf_counter()
         answers = None
         backend = ""
@@ -2259,7 +2289,8 @@ class SafetyGate:
         if v.action == "confirm" and not self.confirmations:
             closes = self.closes(cmd)
             if closes:
-                # Quit and close shortcuts ask even with confirmations off.
+                # Quit and close shortcuts, and lines that end the session,
+                # ask even with confirmations off.
                 return Verdict("confirm", closes, v.risk, v.decision_ms, v.backend)
             return Verdict("allow", v.reason + " (confirmations off)", v.risk, v.decision_ms, v.backend)
         return v
@@ -2301,9 +2332,12 @@ class SafetyGate:
 
     def closes(self, cmd: Command) -> str | None:
         """The close reason when the line, with the keys held now, quits an
-        app or closes a window or tab, else None. Checked on its own, not
+        app or closes a window or tab, or ends the session with every app in
+        it (SYSTEM_ALWAYS_ASKS), else None. Checked on its own, not
         through rule_check: an earlier rule (a delete combo, multiline text)
         names the line first, and cmd+delete+q still quits."""
+        if cmd.verb == "system" and cmd.args["what"] in SYSTEM_ALWAYS_ASKS:
+            return system_asks(cmd)
         keys = self.keys_down(cmd)
         if keys and (cmd.verb == "press" or not cmd.args.get("modifier") or keys - MODIFIER_KEYS):
             if any(c <= keys for c in self.close_combos):

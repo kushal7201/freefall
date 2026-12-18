@@ -1,5 +1,6 @@
 """Per-run bridge from the streaming planner to an acknowledging client."""
 
+import asyncio
 import base64
 import math
 import os
@@ -13,12 +14,23 @@ from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
 from ..brain.loop import STOPPED_BEFORE_SEND, Brain
 from ..clock import ActionTiming
-from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
+from ..commands import (
+    COORD_VERBS,
+    ELEMENT_REF_VERBS,
+    GUIDE_VERBS,
+    MUTATING,
+    Command,
+    command_element,
+    describe_command,
+    element_role,
+    parse_line,
+)
 from ..elements import _clean_text
 from ..platforms import resolve_platform
 from ..act.keys import normalize_key
-from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
+from ..safety.gate import MODIFIER_KEYS, MULTILINE_REASON, SafetyGate, Verdict, _unside, system_asks
 from ..tasks.routines import Recording
+from ..types import Frame
 
 
 def target(cmd, frame):
@@ -33,6 +45,27 @@ def target(cmd, frame):
         y=a.get("y", a.get("y1")),
         display=frame.meta.get("display", 0),
     )
+
+
+# Lines that act on the computer, or show an answer, and not at a place in the
+# picture: they need no frame, and nothing in one can make them go wrong.
+NO_FRAME_VERBS = frozenset({"open", "system", "answer"})
+
+# What the user is asked before a `system` line that asks (gate.system_asks).
+SYSTEM_QUESTIONS = {
+    "sleep": "Put the computer to sleep?",
+    "restart": "Restart the computer? Work that is not saved will be lost.",
+    "shutdown": "Shut down the computer? Work that is not saved will be lost.",
+    "signout": "Sign out? Every app closes, and work that is not saved will be lost.",
+}
+
+
+def system_question(cmd: Command, app: str | None) -> str:
+    """The confirmation for a `system` line, in words. `app`: the one whose
+    window closes."""
+    if cmd.args["what"] == "window":
+        return f"Close the {app} window?" if app else "Close the window?"
+    return SYSTEM_QUESTIONS.get(cmd.args["what"], describe_command(cmd))
 
 
 CLIPBOARD_NOTICE = "I copied a picture to your clipboard. It replaced what you had copied before."
@@ -165,6 +198,27 @@ class WireGate(SafetyGate):
     def mouse_held(self, held=()):
         return super().mouse_held(set(held) | self.reported_held())
 
+    def rule_check(self, cmd, held=()):
+        v = super().rule_check(cmd, held)
+        if v is not None and v.reason == MULTILINE_REASON and self.only_writes(cmd):
+            return None
+        return v
+
+    def only_writes(self, cmd):
+        """The Windows app puts `type #N` into the control as text (UI
+        Automation's SetValue) and never as keys, so a line break in a
+        document is a new line there and sends nothing. Anywhere else (a chat
+        box, a command window) the line still asks. What may not be typed at
+        all was refused before this."""
+        el = command_element(cmd)
+        return (
+            cmd.verb == "el_type"
+            and self.platform == "windows"
+            and el is not None
+            and element_role(el) == "document"
+            and not self.held_keys()
+        )
+
     async def ask(self, cmd, verdict):
         s = self.s
         key = uuid.uuid4().hex
@@ -176,7 +230,10 @@ class WireGate(SafetyGate):
             if verdict.reason.startswith("target is ")
             else (verdict.reason if verdict.reason.startswith("the focused element") else "")
         )
-        what = f"{cmd.raw} ({target})" if target else describe_command(cmd)
+        if system_asks(cmd):
+            what = system_question(cmd, s.working_app)
+        else:
+            what = f"{cmd.raw} ({target})" if target else describe_command(cmd)
         approved = await s.request(
             key,
             "confirm.request",
@@ -232,16 +289,21 @@ class MissingKey(ValueError):
     The message leads with "No key for <provider>." so it survives the Mac
     overlay's 40 characters."""
 
-    def __init__(self, vendor: str, env: str, platform: str | None = None):
-        """`platform`: the client's, from session.create (the Mac app sends none)."""
+    def __init__(self, vendor: str, env: str, platform: str | None = None, in_app: bool = False):
+        """`platform`: the client's, from session.create (the Mac app sends
+        none). `in_app`: it is an app with settings, not a command line client."""
         self.vendor, self.env = vendor, env
         name = VENDOR_NAMES.get(vendor, vendor)
         if os.environ.get("FREEFALL_APP_KEYS") is not None:
             # Freefall.app started this brain (cli.APP_KEYS_ENV) and strips
             # inherited keys from it: a variable would never reach it.
             super().__init__(f"No key for {name}. Paste it in Settings > Models.")
+        elif in_app and platform in ("windows", "linux"):
+            # Freefall.exe keeps keys in Windows' own password store and hands
+            # the chosen one to the brain it starts.
+            super().__init__(f"No key for {name}. Add it in Settings > Model.")
         elif platform == "windows":
-            # The Windows client has no settings screen. The brain keeps the
+            # The command line client has no settings screen. The brain keeps the
             # user's environment, and setx keeps the key for every later start.
             super().__init__(f"No key for {name}. Run setx {env} <your key> in a terminal, then start Freefall again.")
         elif platform == "linux":
@@ -269,6 +331,7 @@ class WireSink(Executor):
         # last await before a line is posted.
         self.stopping = lambda: False
         self.releasing = lambda: False
+        self.users_own_lines = lambda: False
 
     async def execute(self, cmd, frame):
         s = self.s
@@ -288,6 +351,9 @@ class WireSink(Executor):
                 s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
             return res
         s.validate_mode(s.mode)
+        # The user's own "lock the computer" needs no picture of the screen,
+        # so a screen held back (a password field shows) does not stop it.
+        unseen = self.users_own_lines() and cmd.verb in NO_FRAME_VERBS
         if stale(cmd, frame, s.ring.newest(), s.clock.now()):
             return ExecResult(cmd, error="stale_target")
         if cmd.verb == "inspect":
@@ -322,7 +388,7 @@ class WireSink(Executor):
         if self.stopping():
             # A stop or interrupt landed while the label went out: post nothing.
             return ExecResult(cmd, error=STOPPED_BEFORE_SEND)
-        if cmd.verb != "release" and not self.releasing() and s.frame_hold(frame) is not None:
+        if cmd.verb != "release" and not self.releasing() and not unseen and s.frame_hold(frame) is not None:
             # A hold can arrive during the gate, confirmation or label. Even
             # after recovery this line still belongs to its pre-hold frame.
             return ExecResult(cmd, error=s.held_message())
@@ -354,12 +420,17 @@ class WireSink(Executor):
         )
         result = ExecResult(cmd, posted_t=s.clock.now(), posted_client_t=client_t)
         observed = reply.get("observed")
-        if cmd.verb == "open" and isinstance(observed, dict) and observed.get("open") in OPEN_KINDS:
+        if not isinstance(observed, dict):
+            return result
+        if cmd.verb == "open" and observed.get("open") in OPEN_KINDS:
             result.opened_kind = observed["open"]
-        if cmd.verb == "open" and s.mode == "drive" and isinstance(observed, dict):
+        if cmd.verb == "open" and (s.mode == "drive" or s.follows):
             display = observed.get("opened_app")
             if isinstance(display, str) and display.isprintable() and len(display) <= 256:
                 result.opened_app = display
+        said = observed.get("text")
+        if isinstance(said, str) and said.strip() and said.isprintable() and len(said) <= MAX_OBSERVED_TEXT:
+            result.text = said.strip()
         return result
 
 
@@ -369,6 +440,7 @@ class WireSink(Executor):
 # the real pointer and keyboard are in play.
 # What a client's `observed.open` may say an `open` opened (docs/PROTOCOL.md).
 OPEN_KINDS = frozenset({"app", "folder", "url", "draft"})
+MAX_OBSERVED_TEXT = 200  # `observed.text`: one short line for the user
 
 RECOVERY_HINTS = {
     "no_target_app": 'no app is receiving input yet. Write open "App name" for the app you need, or click '
@@ -383,6 +455,13 @@ RECOVERY_HINTS = {
     "does. Click it by its position, or type into it with type #N; if it really needs focus, say so with say "
     "and ask the user to switch to Drive mode.",
 }
+# The same for the Windows and Linux clients: what those systems call things,
+# and a refusal only they answer with in a session without one bound app.
+PC_RECOVERY_HINTS = RECOVERY_HINTS | {
+    "no_target_app": RECOVERY_HINTS["no_target_app"].replace("Spotlight", "Start or alt+tab"),
+    "off_target_window": "that point is not in a window of the app you are working in: the desktop, the taskbar "
+    'or another window is there. Use an element listed this turn, or write open "App name" for the app you need.',
+}
 MAX_RECOVERIES = 2  # refusals in a row before the task stops
 FOCUS_REPORT_LAG_S = 1.2  # a client.state this long after a focus move reflects it
 
@@ -394,11 +473,15 @@ def _cmd_serial(cmd_id) -> int:
     return 0
 
 
-def recoverable(error, mode):
+def recoverable(error, mode, platform=None):
     """The planner hint for a client refusal it may recover from, else None."""
     if not isinstance(error, str) or mode not in ("background", "dry-run"):
         return None
-    return RECOVERY_HINTS.get(error.split(":")[0].strip())
+    code, _, said = error.partition(":")
+    hint = (RECOVERY_HINTS if platform in (None, "macos") else PC_RECOVERY_HINTS).get(code.strip())
+    if hint and code.strip() == "open_not_found" and (at := said.find("Similar names: ")) >= 0:
+        hint += f" {said[at : at + 200]}."  # which apps the client has that sound alike
+    return hint
 
 
 def client_to_session(at, frame):
@@ -421,6 +504,7 @@ class SessionBrain(Brain):
         if isinstance(self.executor, WireSink):
             self.executor.stopping = self._stopping
             self.executor.releasing = lambda: self._releasing
+            self.executor.users_own_lines = lambda: self.users_own_lines
 
     def frontmost_app(self):
         """The client's last report (client.state); None in Private mode when
@@ -431,7 +515,7 @@ class SessionBrain(Brain):
     def notes_app(self):
         """The target app when the session has one (input goes only there),
         else the app the client reports in front."""
-        return self.executor.s.target_app or self.frontmost_app()
+        return self.executor.s.working_app
 
     def clicks_keep_app(self):
         """Keys go to the target's process whatever a click hits: Background
@@ -563,7 +647,7 @@ class SessionBrain(Brain):
             if error == "stale_target":
                 if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
                     self.killswitch.trigger("no fresh frame")
-            elif (hint := recoverable(error, s.mode)) and self._recoveries < MAX_RECOVERIES:
+            elif (hint := recoverable(error, s.mode, s.platform)) and self._recoveries < MAX_RECOVERIES:
                 # The client refused the line and posted nothing: tell the
                 # planner why and let it try another way on the next turn.
                 self._recoveries += 1
@@ -653,13 +737,24 @@ class SessionBrain(Brain):
         await self.report_updates()
         return result
 
-    async def raw(self, lines):
+    async def raw(self, lines, vouched=False, table=None):
+        """Run lines no planner turn wrote: MCP act, Live act, Insert, instant
+        commands, steps. Returns what became of each. `vouched`: the brain made
+        the line itself from the user's words (the address of a web search), so
+        only the gate's rules apply, not a score of the words in it. `table`:
+        the elements the lines name by number, when the caller looked them up;
+        a newer table may number them in another way."""
+        unseen = all(line.split(" ")[0] in NO_FRAME_VERBS for line in lines)
         frame = self.ring.newest()
+        if not frame and unseen:
+            frame = Frame(b"", 1, 1, self.clock.now())  # stands for "no picture": nothing reads it
         if not frame or not lines:
             raise ValueError("need a frame and at least one command")
         # The table read for this frame, as a planner turn waits for it
         # (BrainLoop._turn): the client sends it just after the frame.
-        table = await self.elements.wait_for(frame.seq, frame.width, frame.height) if self.elements else None
+        tables = self.elements if not unseen else None
+        if table is None and tables:
+            table = await tables.wait_for(frame.seq, frame.width, frame.height)
         commands = [parse_line(line, width=frame.width, height=frame.height, elements=table) for line in lines]
         if any(not isinstance(c, Command) or "\n" in line or "\r" in line for c, line in zip(commands, lines)):
             raise ValueError("invalid command batch")
@@ -669,7 +764,7 @@ class SessionBrain(Brain):
         with self.acting():
             try:
                 for i, cmd in enumerate(commands, 1):
-                    if self.elements:
+                    if tables:
                         # The gate names what a pixel click lands on from this
                         # table (`_plan`, then the name and dialog floors). A
                         # direct command has no task words for the offline
@@ -678,9 +773,13 @@ class SessionBrain(Brain):
                         # the table for the newest frame: an earlier line of
                         # the batch may have opened a dialog.
                         newest = self.ring.newest() or frame
-                        self.table = await self.elements.wait_for(newest.seq, frame.width, frame.height)
+                        self.table = await tables.wait_for(newest.seq, frame.width, frame.height)
                     t = self.clock.now()
-                    await self._dispatch(cmd, ActionTiming(1, i, cmd.raw, frame.t, t, t, t, t), frame)
+                    verdict = plan = None
+                    if vouched:
+                        verdict, plan = asyncio.get_running_loop().create_future(), self._plan(cmd)
+                        verdict.set_result(Verdict("allow", "made by the brain from the user's words"))
+                    await self._dispatch(cmd, ActionTiming(1, i, cmd.raw, frame.t, t, t, t, t), frame, verdict, plan)
                     last = self.timings[-1].extra
                     if self.interrupted.is_set() or last["verdict"] == "deny" and not last.get("soft"):
                         break
@@ -689,6 +788,22 @@ class SessionBrain(Brain):
                 # back to Listening: never leave the mouse button down.
                 await self._let_go_bounded("direct commands ended")
         return self.confirmed
+
+    async def show(self, line):
+        """Put a card on the screen. It posts no input, so it needs no acting
+        turn, and replacing the same card counts against no turn's limit.
+        Returns None, or why it is not shown."""
+        frame = self.ring.newest() or Frame(b"", 1, 1, self.clock.now())
+        cmd = parse_line(line, width=frame.width, height=frame.height)
+        if not isinstance(cmd, Command):
+            return cmd.reason if cmd is not None else "nothing to show"
+        self.draw_budget.new_turn()
+        t = self.clock.now()
+        timing = ActionTiming(1, 1, cmd.verb, frame.t, t, t, t, t)
+        await self._dispatch(cmd, timing, frame)
+        if timing.extra.get("verdict") == "deny":
+            return "the card was refused"
+        return timing.extra.get("error")
 
     async def _release_after_stalled_move(self):
         """The move back stalled: send `release mouse` without waiting for

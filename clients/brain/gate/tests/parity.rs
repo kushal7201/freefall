@@ -606,6 +606,8 @@ fn command(c: &Value) -> Command {
         keys: c.get("keys").map(strings),
         key: c.get("key").and_then(Value::as_str).map(str::to_string),
         modifier: c.get("modifier").and_then(Value::as_bool),
+        what: c.get("what").and_then(Value::as_str).map(str::to_string),
+        how: c.get("how").and_then(Value::as_str).map(str::to_string),
     }
 }
 

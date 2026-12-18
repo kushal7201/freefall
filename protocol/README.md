@@ -12,12 +12,15 @@ validates against the schema; binary frames carry media with a 13-byte header
   schema each type uses. Brain frames always carry `id`, `session` and `ts`.
 - One `$defs` entry per payload, with `x-events` (the event names that use it),
   `x-direction` (`client-to-brain` or `brain-to-client`), `x-swift` (the
-  Swift type) and `examples`.
+  Swift type), `x-capability` (only clients that name this capability send or
+  get the event; the others need not know it) and `examples`.
 - `x-media`, `x-modes` (`dry-run` is the default), `x-capabilities`,
   `x-client-errors` and `x-observed-via`: the enumerations clients share.
 - `x-draw`: drawing on screen (shapes, ink, the answer card): the lines, options,
-  limits and user controls. The macOS client implements it; Windows and Linux
-  are marked TODO there and do not send the `draw` capability yet.
+  limits and user controls. The macOS client and the Windows app implement it;
+  a client without an overlay does not send the `draw` capability.
+- `x-system`: `system ...` lines (volume, windows, screenshot, timers, power):
+  the lines, which of them ask the user first, and what the client answers.
 
 Unknown fields are rejected (`additionalProperties: false`), so a field added
 on one side and not here fails the tests.
@@ -52,14 +55,50 @@ on one side and not here fails the tests.
 - Full-screen capture is the default; Private mode binds to one app instance
   (pid plus start time) and fails closed (no window, no frame; a foreign frame
   or a reused pid stops capture for good).
-- Accessibility reads only the bound target. Secure text fields and everything
-  under them are never read or listed. Another app's name never goes to the
-  brain (`client.state.frontmost_app` is the target's name or null).
+- Accessibility reads only the bound target, or without one the app worked in
+  (see below). Secure text fields and everything under them are never read or
+  listed. In Private mode another app's name never goes to the brain
+  (`client.state.frontmost_app` is the target's name or null).
 - Esc twice stops everything (`computer.input.nack` with scope `escape`). A client
   that draws clears its drawings on one Esc and says so (`draw.event` cleared).
 - Drawings never post input and are never drawn over a password field.
 - A client without UI denies every `confirm.request`.
+- Text of a document or a selection (`text.read`) is read only when the brain
+  asks, for a request the user made, and never from a password field. In
+  Private mode only from the target app.
 - The brain listens on loopback only unless the user opts into a remote brain.
+
+## What a client can do beyond v1
+
+A client names these in `session.create.capabilities`. The brain sends what
+needs one only to a client that named it, so older clients and older brains
+keep working.
+
+| Capability | What changes |
+|---|---|
+| `open` | The client runs `open "NAME"` lines: an installed app, a folder, an `http(s)` address or a `mailto:` draft. `open_not_found` means nothing was opened; for a name that is also a website the brain then opens its address. `observed.open` says what it opened, `observed.opened_app` the app's name. Answer once its window is there (bounded): what is typed next goes to it. The macOS app runs these lines without naming the capability. |
+| `system` | The client runs `system ...` lines (`x-system`). |
+| `ax.follow` | Without `target_app` the client sends `ax.elements` tables of the app worked in, each with `app`, and reports that app as `client.state.frontmost_app`. Nothing else about the session becomes Private: no routines, no pointer lane, no scripted model. |
+| `text.read` | The client answers `text.query` with `text.result`: what the user selected, or the text of the document in front. `text` is null when there is none. |
+
+What the brain makes of them without a planning model (`src/freefall/phrases.py`,
+`src/freefall/text_tools.py`):
+
+- "mute", "open Notepad and type hello", "search for cats" are matched by the
+  brain and run as ordinary lines, one after the other. The last of the task's
+  `notes` is the result in a few words ("Volume 40 %", "Opened Notepad"), from
+  `observed.text` when the client sent one. The time, the date and the battery
+  also come as `say`. What did not run ends the task `stopped` with an `error`
+  of code `instant`, whose message is a sentence for the user.
+- "Summarize this page" and the like are answered from `text.query`: the
+  selection, else the document. The answer is `answer "..." @text`, sent again
+  with more text about every second while the model writes; each replaces the
+  card before. Code `text` means there was nothing to read.
+
+A focus report counts only when it comes 1.2 s or more after the last line
+that moved focus and names that line in `ax_focus.after_cmd`. Send
+`client.state` again then, also when nothing changed: without a report that
+counts, the user is asked before Enter, Space or text with a space.
 
 ## Saved routines
 

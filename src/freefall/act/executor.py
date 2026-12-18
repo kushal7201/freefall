@@ -41,6 +41,9 @@ class ExecResult:
     opened_app: str | None = None
     # What an `open` opened, as the client reports it: app | folder | url | draft.
     opened_kind: str | None = None
+    # What the line did in a few words for the user ("Volume 40 %"), when the
+    # client says it.
+    text: str | None = None
 
 
 class Executor:
@@ -68,6 +71,9 @@ class Executor:
             return res
         if cmd.verb == "copy" and self.live:
             res.error = "copy needs the Freefall app client"
+            return res
+        if cmd.verb == "system":
+            res.error = "system commands need the Freefall app client"
             return res
         if cmd.verb not in INPUT_VERBS:
             res.posted_t = self.clock.now()

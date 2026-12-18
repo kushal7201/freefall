@@ -206,6 +206,10 @@ class Config:
     max_turns: int = 0
     max_seconds: float = 120.0
     max_tokens: int = 600
+    # "Summarize this page" and the like: at most this many characters of the
+    # text go to the model. 0: 1,500 for a model on this computer, which reads
+    # slowly, and 12,000 for a hosted one (text_tools.py).
+    text_chars: int = 0
     frames_per_turn: int = 1
     app_response_timeout_s: float = 1.5
     coordinate_space: str = "auto"  # how the planner writes X Y: auto (per provider) | pixels | norm1000
@@ -604,6 +608,8 @@ def load_config(
             "max_turns must be 0 (the mode's default) or more "
             "(check --max-turns, FREEFALL_MAX_TURNS or the config file)"
         )
+    if cfg.text_chars < 0:
+        raise ConfigError("text_chars must be 0 (automatic) or more (check FREEFALL_TEXT_CHARS or the config file)")
     if cfg.frames_per_turn < 1:
         raise ConfigError("frames_per_turn must be at least 1 (check FREEFALL_FRAMES_PER_TURN or the config file)")
     early = str(cfg.stt_early or "auto").strip().lower()

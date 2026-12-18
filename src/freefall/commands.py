@@ -14,6 +14,10 @@ One command per line; a line is executed as soon as its newline arrives.
     copy X Y W H        (copy that part of the screenshot to the clipboard as
                          an image; the brain crops the frame, the client only
                          puts the picture on the clipboard)
+    system volume up 10 | system window left | system timer 600 "tea" | ...
+                        (the computer's own settings and commands, done by the
+                         OS; only for clients that say they run them, see
+                         `_system`)
     press #N | click #N  type #N "text"  focus #N   (act on element N of the
                                                      accessibility table)
     point X Y ["label"] | point #N ["label"]        (Guide: show, never act)
@@ -65,6 +69,7 @@ VERBS = {
     "open",
     "ink",
     "copy",
+    "system",
 } | INK_VERBS
 VERB_ALIASES = {
     "doubleclick": "double",
@@ -85,7 +90,7 @@ VERB_ALIASES = {
 # Element commands (internal verbs; the wire line is `press #N`, `type #N "..."`,
 # `focus #N`). They act on an accessibility element by its id in the table.
 ELEMENT_VERBS = {"el_press", "el_type", "el_focus"}
-MUTATING = {"click", "double", "drag", "type", "press", "hold", "scroll", "open", "copy"} | ELEMENT_VERBS
+MUTATING = {"click", "double", "drag", "type", "press", "hold", "scroll", "open", "copy", "system"} | ELEMENT_VERBS
 POINTER = {"move", "click", "double", "drag", "scroll", "inspect"}
 # Mouse drawing in one turn, enforced by the brain where lines run (not only
 # said in the prompt): at most this many strokes (a `drag` line, or a `hold
@@ -103,9 +108,9 @@ SHOW_VERBS = {"point_at", "el_point"} | draw.ALL_DRAW_VERBS
 ELEMENT_REF_VERBS = ELEMENT_VERBS | {"el_point"} | draw.ELEMENT_DRAW_VERBS
 # Lines with screenshot coordinates (grid conversion, stale checks).
 COORD_VERBS = POINTER | {"point_at", "circle", "arrow", "highlight", "copy"}
-# Everything Guide mode lets through. Anything else (including `open`) is
-# refused in code (brain and client), so a verb added later is refused until
-# it is listed here.
+# Everything Guide mode lets through. Anything else (including `open` and
+# `system`) is refused in code (brain and client), so a verb added later is
+# refused until it is listed here.
 GUIDE_VERBS = {"say", "done", "note", "task", "wait", "inspect"} | SHOW_VERBS
 STRING_VERBS = {"type", "say", "done", "note", "point", "open"}
 MAX_WAIT_MS = 10_000
@@ -116,6 +121,20 @@ MAX_OPEN_CHARS = 200
 MAX_LABEL_CHARS = 120
 MAX_ELEMENT_ID = 100_000
 _ELEMENT = re.compile(r"#(\d{1,6})\b(.*)$", re.S)
+# `system ...` lines: the computer's own settings and commands (x-system in
+# the protocol file). The same grammar and limits as the client's reading of
+# them (clients/core/src/lines.rs).
+SYSTEM_LEVELS = ("volume", "brightness")  # up [N] | down [N] | set N
+SYSTEM_WORDS = {
+    "mute": ("on", "off", "toggle"),
+    "media": ("play", "next", "previous", "stop"),
+    "window": ("minimize", "maximize", "restore", "close", "left", "right", "next", "screenshot"),
+}
+SYSTEM_PLAIN = ("desktop", "screenshot", "lock", "sleep", "restart", "shutdown", "signout", "battery")
+SYSTEM_STEP = 10  # percent points of an up or down without a number
+MAX_TIMER_S = 24 * 60 * 60
+MAX_TIMER_LABEL = 80
+_TIMER = re.compile(r"timer[\s,]+([^\s,]+)(.*)$", re.I | re.S)
 
 
 def quote(text: str) -> str:
@@ -354,6 +373,62 @@ def _element_line(verb: str, verb_raw: str, verb_word: str, rest: str, raw: str,
     return Command(kind, args, line, index, source=raw if raw != line else None)
 
 
+def _system(rest: str) -> dict[str, Any] | str | None:
+    """The args of a `system` line (`what`, and `how`, `n`, `seconds` or
+    `label`), why it is malformed, or None when the word after `system` is no
+    action ("system settings are open" is prose)."""
+    toks = [t for t in re.split(r"[\s,]+", rest.lower()) if t]
+    what = toks[0] if toks else ""
+    how = toks[1] if len(toks) > 1 else None
+    if what in SYSTEM_LEVELS:
+        if how not in ("up", "down", "set") or (how == "set" and len(toks) < 3):
+            return f"system {what} needs up [N], down [N] or set N"
+        v = _nums([toks[2].removesuffix("%")], 1) if len(toks) > 2 else [SYSTEM_STEP]
+        if v is None or not 0 <= v[0] <= 100:
+            return f"system {what} takes a level from 0 to 100"
+        args: dict[str, Any] = {"what": what, "how": how, "n": v[0]}
+        used = 3
+    elif what in SYSTEM_WORDS:
+        if what == "mute" and how is None:
+            how = "toggle"
+        elif what == "media" and how == "pause":
+            how = "play"  # one key: whichever is next
+        if how not in SYSTEM_WORDS[what]:
+            return f"system {what} needs one of: {', '.join(SYSTEM_WORDS[what])}"
+        args, used = {"what": what, "how": how}, 2
+    elif what == "timer" and how == "cancel":
+        args, used = {"what": what, "how": how}, 2
+    elif what == "timer":
+        m = _TIMER.match(rest)
+        v = _nums([m.group(1)], 1) if m else None
+        if m is None or v is None or not 1 <= v[0] <= MAX_TIMER_S:
+            return f'system timer needs 1 to {MAX_TIMER_S} SECONDS: system timer 600 "label"'
+        # The label keeps its case, so it is read from the line as written.
+        if _unterminated_quote(m.group(2)):
+            return "unterminated quoted string"
+        label = " ".join(_unquote(m.group(2)).split())
+        if len(label) > MAX_TIMER_LABEL or not label.isprintable():
+            return f"system timer takes a label of at most {MAX_TIMER_LABEL} printable chars"
+        return {"what": what, "how": "start", "seconds": v[0], "label": label}
+    elif what in SYSTEM_PLAIN:
+        args, used = {"what": what}, 1
+    else:
+        return None
+    if len(toks) > used:
+        return f"system {what} takes no more than that"  # `system lock the door` is not `system lock`
+    return args
+
+
+def system_line(args: dict[str, Any]) -> str:
+    """The canonical `system` line for parsed args: what the client gets."""
+    what, how = args["what"], args.get("how")
+    if what in SYSTEM_LEVELS:
+        return f"system {what} {how} {args['n']}"
+    if how == "start":
+        return f"system timer {args['seconds']}" + (f" {quote(args['label'])}" if args["label"] else "")
+    return f"system {what}" + (f" {how}" if how else "")
+
+
 def parse_line(
     line: str, *, width: int | None = None, height: int | None = None, index: int = 0, elements=None
 ) -> Parsed | None:
@@ -435,6 +510,13 @@ def parse_line(
             if error := link_error(text):
                 return bad(error)
         return Command(verb, {"text": text}, raw, index)
+
+    if verb == "system":
+        args = _system(rest)
+        if not isinstance(args, dict):
+            return None if args is None or verb_word[0].isupper() else bad(args)
+        line = system_line(args)
+        return Command("system", args, line, index, source=raw if raw != line else None)
 
     tokens = [t for t in re.split(r"[\s,]+", rest) if t]
 

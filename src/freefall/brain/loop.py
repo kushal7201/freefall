@@ -59,8 +59,8 @@ from ..safety.killswitch import KillSwitch
 from ..tasks import TaskStore
 from ..telemetry import Telemetry
 from ..types import Frame
-from ..platforms import resolve_platform
-from .prompt import build_context, system_prompt
+from ..platforms import resolve_platform, says
+from .prompt import build_context, runs_open, system_prompt
 from .stream_guard import StreamGuard
 
 DEICTIC = re.compile(r"\b(this|that|these|those|here|there|it)\b", re.I)
@@ -103,6 +103,15 @@ RETARGET_POLL_S = 0.05
 # cannot change and more turns only repeat the refusal.
 REFUSED_TURNS_LIMIT = 3
 REFUSED_STUCK = "every line was refused"
+# No screen frame came at all.
+NO_FRAMES_MAC = (
+    "no frames captured (Screen Recording permission? The Mac app also holds frames while Accessibility is off "
+    "or a focused password field cannot be hidden)"
+)
+NO_FRAMES = (
+    "no picture of the screen came (the screen may be locked, or the app holds it back while a password field "
+    "cannot be hidden)"
+)
 # Told after an app opened in Background mode (the client said `open: app`).
 BACKGROUND_OPENED = (
     "{line} ran. In Background mode the app opens but stays behind the window in front, so the screenshot "
@@ -114,6 +123,8 @@ BACKGROUND_OPENED = (
 # submits the field's form or does nothing; it presses no button).
 # "field" and "combobox": the roles the Rust clients (Windows, Linux) report.
 TEXT_ROLES = {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "field", "combobox"}
+# `system` lines after which another window may be in front.
+SYSTEM_MOVES_FOCUS = frozenset({"window", "desktop", "lock", "sleep", "restart", "shutdown", "signout"})
 
 
 def moves_focus(cmd: Command) -> bool:
@@ -126,6 +137,8 @@ def moves_focus(cmd: Command) -> bool:
         # Any key but a lone modifier: arrows, Escape, letters with a held
         # Cmd (a shortcut may open a window) all may move focus.
         return a.get("key") == "all" or a.get("key") not in MODIFIER_KEYS
+    if v == "system":
+        return a["what"] in SYSTEM_MOVES_FOCUS
     # Every press but plain modifiers: arrows move through a list or a
     # dialog's buttons, Escape closes a sheet, Cmd+N opens a window.
     return v == "press" and not set(a["keys"]) <= MODIFIER_KEYS
@@ -154,6 +167,8 @@ def keeps_app(
         return "x" not in a or isinstance(hit, dict)
     if v in ("wait", "say", "note", "point", "inspect", "type"):
         return True
+    if v == "system":
+        return a["what"] not in SYSTEM_MOVES_FOCUS
     if v in ("click", "double", "el_focus", "el_type", "el_press"):
         el = a.get("element") if v.startswith("el_") else hit
         return clicks_keep_app and isinstance(el, dict) and el.get("role") in TEXT_ROLES
@@ -208,8 +223,14 @@ class BrainConfig:
     # The model sees its own drawings in the screenshots (the client lets
     # the drawing layer into capture). The prompt says which marks are its own.
     draw_visible: bool = False
-    # The Freefall app client runs the lines: it can `open "Name"` (prompt.py).
+    # A Freefall app client runs the lines, not this process.
     app_client: bool = False
+    # It runs `open "Name"` (capability `open`). None: only the Mac app does,
+    # which could before clients said so (prompt.runs_open).
+    can_open: bool | None = None
+    # It runs `system ...` lines (capability `system`). Off: they are refused
+    # here with feedback, and the rest of that turn is skipped.
+    system: bool = False
     # Background mode: input goes to one app's pid, so global shortcuts
     # (Spotlight, Start, the app switcher) never reach the system. They are
     # refused here with feedback, and the rest of that turn is skipped: its
@@ -224,6 +245,14 @@ class BrainConfig:
     # the system, reach another app or copy the whole screen. Refused here
     # like Background's, with the rest of that turn.
     private_drive: bool = False
+    # Private mode (one shared app), in any acting mode: a model's `system`
+    # line that shows or moves more than that app is refused (leaves_private).
+    private: bool = False
+
+    @property
+    def opens(self) -> bool:
+        """The client runs `open "Name"` lines."""
+        return runs_open(self.app_client, resolve_platform(self.platform), self.can_open)
 
 
 # macOS chords loginwindow handles even when posted to one app's process
@@ -305,6 +334,15 @@ def private_drive_shortcut(cmd: Command, platform: str | None = None) -> bool:
     return keys in SCREENSHOT_COMBOS
 
 
+def leaves_private(cmd: Command) -> bool:
+    """True for a `system` line that shows or moves more than one app: a
+    picture of the whole screen, every window put away, another window."""
+    if cmd.verb != "system":
+        return False
+    what, how = cmd.args["what"], cmd.args.get("how")
+    return what in ("screenshot", "desktop") or (what, how) == ("window", "next")
+
+
 def global_shortcut(cmd: Command, platform: str | None = None) -> bool:
     """True for a `press` of a system-wide shortcut on this platform, such as
     cmd+space on macOS or win or alt+tab on Windows."""
@@ -314,12 +352,16 @@ def global_shortcut(cmd: Command, platform: str | None = None) -> bool:
     return keys in GLOBAL_COMBOS[resolve_platform(platform)]
 
 
+FILE_MANAGERS = frozenset({"finder", "file explorer", "windows explorer"})
+
+
 def same_app(opened: str, front: str) -> bool:
     """Is `front` (the frontmost app's name) what `open "opened"` asked for?
-    Loose: "Chrome" matches "Google Chrome"; a folder opens in Finder."""
+    Loose: "Chrome" matches "Google Chrome"; a folder opens in Finder or
+    File Explorer."""
     a = opened.strip().lower().removesuffix(".app").strip()
     b = front.strip().lower().removesuffix(".app").strip()
-    return bool(a and b) and (a in b or b in a or b == "finder")
+    return bool(a and b) and (a in b or b in a or b in FILE_MANAGERS)
 
 
 @dataclass
@@ -378,6 +420,9 @@ class Brain:
     # at the previous app. The server's brain stops or recovers on each line
     # in its own _dispatch.
     stops_on_refused_line = True
+    # The lines are the user's own request, matched without a model
+    # (server/instants.py), not lines a model wrote.
+    users_own_lines = False
 
     def __init__(
         self,
@@ -509,6 +554,8 @@ class Brain:
         self._stroke_capped = False
         self._opened: str | None = None  # name of the last `open "..."` that ran
         self.said: list[str] = []  # say lines, in order (guide answers, follow-up context)
+        self.reported: list[str] = []  # what the client said its lines did ("Volume 40 %"), in order
+        self.last_result: ExecResult | None = None  # of the last line that was sent
         # Verbs this turn ran (refused and denied lines included): a turn of
         # only say (and note/task) lines is a question to the user.
         self._turn_verbs: set[str] = set()
@@ -666,8 +713,14 @@ class Brain:
             and (self._refused_turn or private_drive_shortcut(cmd, self.cfg.platform))
         ):
             return True
-        if not self.cfg.guide and not self._releasing and (self._refused_turn or self._type_too_long(cmd)):
-            return True  # a type line too long for this backend, and the rest of its turn
+        if (
+            not self.cfg.guide
+            and not self._releasing
+            and (self._refused_turn or self._type_too_long(cmd) or self._system_refusal(cmd))
+        ):
+            # A type line too long for this backend, or a `system` line that
+            # may not run here, and the rest of its turn.
+            return True
         return self.cfg.guide and cmd.verb not in GUIDE_VERBS
 
     def _lets_go(self, cmd: Command) -> bool:
@@ -684,6 +737,18 @@ class Brain:
         if cmd.verb != "type" or limit is None:
             return None
         return type_refusal(len(cmd.args.get("text", "")), limit)
+
+    def _system_refusal(self, cmd: Command) -> str | None:
+        """Why a `system` line may not run here, else None: the client has no
+        such commands, or in Private mode a model's line would show or move
+        more than the shared app."""
+        if cmd.verb != "system":
+            return None
+        if not self.cfg.system:
+            return "this computer has no system commands here. Use the app's own controls, or tell the user with say"
+        if self.cfg.private and not self.users_own_lines and leaves_private(cmd):
+            return "in Private mode you see and use only the shared app. Work inside it"
+        return None
 
     def _not_run(self, cmd: Command) -> None:
         """A line that did not run (refused, skipped, denied or failed) was
@@ -711,6 +776,15 @@ class Brain:
                     self._log("type_too_long", chars=n)
                     self._finish_timing(timing)
                     return
+                if (why := self._system_refusal(cmd)) is not None:
+                    self.confirmed.append(f"{cmd.as_written} (refused: not available here)")
+                    self.feedback.append(
+                        f"{cmd.as_written} refused: {why}. Do not write it again. The rest of that turn was skipped."
+                    )
+                    self.print(f"  REFUSED {cmd.raw}: {why}")
+                    self._log("system_refused", line=cmd.raw)
+                    self._finish_timing(timing)
+                    return
                 if self.cfg.private_drive:
                     self.confirmed.append(f"{cmd.as_written} (refused: private mode)")
                     if resolve_platform(self.cfg.platform) == "macos":
@@ -729,10 +803,9 @@ class Brain:
                     self._finish_timing(timing)
                     return
                 self.confirmed.append(f"{cmd.as_written} (refused: background mode)")
-                can_open = self.cfg.app_client and resolve_platform(self.cfg.platform) == "macos"
                 how = (
                     'To launch or switch to an app write open "App Name".'
-                    if can_open
+                    if self.cfg.opens
                     else "Work inside the app you are given, or click inside one of its windows."
                 )
                 self.feedback.append(
@@ -870,6 +943,12 @@ class Brain:
             return ""
         el = self._hit(cmd.args["x"], cmd.args["y"])
         return element_describe(el) if el else ""
+
+    def app_changed(self) -> None:
+        """The client works in another app now: the focus planned in the old
+        one and the app keys went to no longer count."""
+        self._focus = None
+        self._plan_app = None
 
     def client_focus(self) -> dict | None:
         """The element with keyboard focus as the client last reported it
@@ -1473,6 +1552,7 @@ class Brain:
                 if res.error == STOPPED_BEFORE_SEND:
                     self._skip_stopped(cmd, timing, held)
                     return
+        self.last_result = res
         timing.dispatched_t = res.posted_t if res.posted_t is not None else self.clock.now()
         if moves_focus(cmd):
             self._note_focus_moved()
@@ -1497,16 +1577,21 @@ class Brain:
             status = "ok, simulated"
         if verdict.action == "confirm":
             status += ", would ask user" if self.cfg.dry_run else ""
+        if res.error is None and res.text:
+            status += f": {res.text}"
+            self.reported.append(res.text)
         self.confirmed.append(f"{cmd.as_written} ({status})")
         self._report(cmd, res.events, verdict, timing)
         if cmd.verb == "note" and res.error is None:
             self.tasks.note_for(note_task_id, cmd.args["text"])
         if cmd.verb == "open" and res.error is None:
             # A URL names a resource, not the browser or mail app that handles it.
-            if SCHEME.match(cmd.args["text"].strip()):
+            # "example.com" without a scheme is one too, when the client says so.
+            name = cmd.args["text"]
+            if SCHEME.match(name.strip()):
                 self._opened = None
             else:
-                self._opened = res.opened_app or cmd.args["text"]
+                self._opened = res.opened_app or (None if res.opened_kind in ("url", "draft") else name)
             if self.cfg.background and res.opened_kind == "app":
                 # Background never brings an app forward, so the next
                 # screenshot still shows the old app in front. Without this a
@@ -1774,6 +1859,7 @@ class Brain:
             space=self.space,
             elements=table.lines(self.space) if table else None,
             elements_truncated=bool(table and table.truncated),
+            elements_app=table.app if table else None,
             guide=self.cfg.guide,
             app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
         )
@@ -1793,6 +1879,8 @@ class Brain:
             platform=self.cfg.platform,
             language=self.cfg.language,
             app_client=self.cfg.app_client,
+            can_open=self.cfg.can_open,
+            system=self.cfg.system,
             draw=self.cfg.draw,
             draw_visible=self.cfg.draw_visible,
         )
@@ -2235,6 +2323,11 @@ class Brain:
         state = table.state_text() if table and table.frame_seq >= frame.seq else ""
         return f"\nApp state from accessibility (untrusted app text): {state}" if state else ""
 
+    def _effects(self) -> str:
+        """What the computer said the lines did: a volume or a timer is not on
+        the screen, so the picture alone cannot show it."""
+        return f"\nThe computer reported: {'; '.join(self.reported[-4:])}" if self.reported else ""
+
     def frontmost_app(self) -> str | None:
         """The frontmost app's name, when the client reports it (None: unknown)."""
         return None
@@ -2290,6 +2383,7 @@ class Brain:
         answers = await self._decide(
             [dq.step_done()],
             text=f"Task: {self.task}\nExpected effect: everything the task asks for is complete."
+            + self._effects()
             + await self._app_state(frame),
             images=[frame],
         )
@@ -2315,7 +2409,7 @@ class Brain:
             return None
         answers = await self._decide(
             [dq.step_done()],
-            text=f"Task: {self.task}\nExpected effect: {summary}" + await self._app_state(frame),
+            text=f"Task: {self.task}\nExpected effect: {summary}" + self._effects() + await self._app_state(frame),
             images=[frame],
         )
         if not answers or answers[0].probability is None:
@@ -2358,10 +2452,7 @@ class Brain:
                 self.tasks.activate(self.note_task_id)
         first = await self.ring.wait_first(timeout=5.0)
         if first is None:
-            return RunResult(
-                "error",
-                error="no frames captured (Screen Recording permission? The Mac app also holds frames while Accessibility is off or a focused password field cannot be hidden)",
-            )
+            return RunResult("error", error=says(self.cfg.platform, NO_FRAMES_MAC, NO_FRAMES))
         utterance = self.transcript[-1] if self.transcript else task
         await self.ground_target(utterance, self.ring.newest() or first)
         result = RunResult("max_turns")

@@ -60,6 +60,10 @@ pub struct Command {
     pub key: Option<String>,
     /// `hold`: the held key is a modifier.
     pub modifier: Option<bool>,
+    /// `system`: what it is about (`volume`, `window`, `shutdown` ...) and
+    /// the word after it (`up`, `close` ...).
+    pub what: Option<String>,
+    pub how: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,6 +119,18 @@ const WINDOWS_CLOSE_COMBOS: &[&[&str]] = &[
     &["control", "q"],
 ];
 pub const CLOSE_REASON: &str = "quits or closes";
+// `system` lines that end the session, stop the computer or close a window
+// ask by rule, whatever the score and wherever the line came from.
+pub const SYSTEM_ASKS: &[(&str, &str)] = &[
+    ("sleep", "puts the computer to sleep"),
+    ("restart", "restarts the computer"),
+    ("shutdown", "shuts the computer down"),
+    ("signout", "signs the user out"),
+];
+pub const SYSTEM_CLOSE_REASON: &str = "closes the window";
+// These take every open app's unsaved work with them: they ask with
+// confirmations off too, like the close shortcuts.
+pub const SYSTEM_ALWAYS_ASKS: &[&str] = &["restart", "shutdown", "signout"];
 // Send shortcuts: Cmd+Return (Mail, Messages, Slack, Gmail, Outlook), Mail's
 // Cmd+Shift+D; Windows and Linux: Ctrl+Enter and Alt+S.
 const SEND_COMBOS: &[&[&str]] = &[&["cmd", "return"], &["cmd", "shift", "d"]];
@@ -234,6 +250,18 @@ pub fn is_focus_key(cmd: &Command) -> bool {
         "hold" => cmd.key.as_deref().is_some_and(|k| FOCUS_KEYS.contains(&k)),
         _ => false,
     }
+}
+
+/// `system_asks`: why a `system` line asks first, or None.
+pub fn system_asks(cmd: &Command) -> Option<&'static str> {
+    if cmd.verb != "system" {
+        return None;
+    }
+    let what = cmd.what.as_deref()?;
+    if what == "window" && cmd.how.as_deref() == Some("close") {
+        return Some(SYSTEM_CLOSE_REASON);
+    }
+    SYSTEM_ASKS.iter().find(|(w, _)| *w == what).map(|(_, why)| *why)
 }
 
 /// The rule layer of one gate (one session).
@@ -386,6 +414,9 @@ impl Rules {
                 }
             }
         }
+        if let Some(why) = system_asks(cmd) {
+            return Some(Verdict::new(Action::Confirm, why));
+        }
         let keys = self.keys_down(cmd, held);
         let non_modifier = keys.iter().any(|k| !MODIFIER_KEYS.contains(&k.as_str()));
         if !keys.is_empty() && (cmd.verb == "press" || !cmd.modifier.unwrap_or(false) || non_modifier) {
@@ -403,10 +434,14 @@ impl Rules {
     }
 
     /// `closes`: the close reason when the line, with the keys held now,
-    /// quits an app or closes a window or tab, else None. Checked on its
-    /// own, not through rule_check: an earlier rule (a delete combo,
-    /// multiline text) names the line first, and cmd+delete+q still quits.
+    /// quits an app or closes a window or tab, or ends the session with every
+    /// app in it, else None. Checked on its own, not through rule_check: an
+    /// earlier rule (a delete combo, multiline text) names the line first,
+    /// and cmd+delete+q still quits.
     pub fn closes(&self, cmd: &Command, held: &[String]) -> Option<String> {
+        if cmd.what.as_deref().is_some_and(|w| SYSTEM_ALWAYS_ASKS.contains(&w)) {
+            return system_asks(cmd).map(str::to_string);
+        }
         let keys = self.keys_down(cmd, held);
         let non_modifier = keys.iter().any(|k| !MODIFIER_KEYS.contains(&k.as_str()));
         if !keys.is_empty() && (cmd.verb == "press" || !cmd.modifier.unwrap_or(false) || non_modifier) {
@@ -431,9 +466,9 @@ impl Rules {
     }
 
     /// The confirmations-off step of `ordered_verdict`: with confirmations
-    /// off a `confirm` runs, except a quit or close shortcut, which still
-    /// asks (the switch is not meant to allow losing unsaved work). Deny
-    /// and allow pass through.
+    /// off a `confirm` runs, except a quit or close shortcut and a line that
+    /// ends the session, which still ask (the switch is not meant to allow
+    /// losing unsaved work). Deny and allow pass through.
     pub fn without_confirmations(&self, cmd: &Command, v: Verdict, held: &[String]) -> Verdict {
         if v.action != Action::Confirm {
             return v;
@@ -559,6 +594,42 @@ mod tests {
         let both = press(&["cmd", "delete", "q"]);
         assert_eq!(mac.rule_check(&both, &[]).unwrap().reason, "deletes: cmd+delete+q");
         assert_eq!(mac.closes(&both, &[]).as_deref(), Some("quits or closes: cmd+delete+q"));
+    }
+
+    #[test]
+    fn system_lines_ask_before_work_is_lost() {
+        let rules = Rules::new(Platform::Windows);
+        let system = |what: &str, how: Option<&str>| Command {
+            verb: "system".into(),
+            what: Some(what.into()),
+            how: how.map(str::to_string),
+            ..Command::default()
+        };
+        for (cmd, asks_with_confirmations_off) in [
+            (system("sleep", None), false),
+            (system("window", Some("close")), false),
+            (system("restart", None), true),
+            (system("shutdown", None), true),
+            (system("signout", None), true),
+        ] {
+            let v = rules.rule_check(&cmd, &[]).expect("it asks");
+            assert_eq!(v.action, Action::Confirm, "{cmd:?}");
+            let off = rules.without_confirmations(&cmd, v, &[]);
+            assert_eq!(off.action == Action::Confirm, asks_with_confirmations_off, "{cmd:?}");
+        }
+        for cmd in [
+            system("lock", None),
+            system("window", Some("left")),
+            system("volume", Some("up")),
+        ] {
+            assert_eq!(rules.rule_check(&cmd, &[]), None, "{cmd:?}");
+            assert!(!rules.needs_risk_check(&cmd, &[]), "{cmd:?}");
+        }
+        // Only a `system` line: another verb with such a word is not one.
+        let mut other = system("shutdown", None);
+        other.verb = "say".into();
+        assert_eq!(rules.rule_check(&other, &[]), None);
+        assert_eq!(rules.closes(&other, &[]), None);
     }
 
     #[test]

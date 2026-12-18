@@ -1567,12 +1567,9 @@ def build_parser() -> argparse.ArgumentParser:
     serve.set_defaults(func=cmd_serve)
     speech = sub.add_parser("speech-model", help="on-device speech-to-text: download, check or remove the model")
     speech.add_argument("action", choices=["install", "status", "remove"])
-    speech.add_argument(
-        "model",
-        nargs="?",
-        default="parakeet:v3",
-        choices=["parakeet:v3", "canary:180m-flash", "whisper:small", "whisper:turbo"],
-    )
+    # The models are listed in audio/local_speech.py, which is not imported for every command.
+    speech.add_argument("model", nargs="?", help="for example parakeet:110m; none: the best for this computer")
+    speech.add_argument("--json", action="store_true", help="status: one JSON list with names, sizes and notes")
     speech.set_defaults(func=cmd_speech_model)
     mcp = sub.add_parser("mcp", help="expose local brain tools over stdio or HTTP")
     mcp.add_argument("--http", metavar="127.0.0.1:8766")
@@ -1871,14 +1868,20 @@ def cmd_serve(args):
 def cmd_speech_model(args):
     """Short lines Freefall.app reads. status: "unavailable" (wrong Python), or
     "needs-runtime" if the local-stt extra is missing, then "<spec>
-    ready|missing" per model. install: "progress 0.42" lines, then "ready"
-    or "error <why>". The local-stt extra ships with the brain; nothing here
+    ready|missing" per model; status --json: one line, a list of id, name,
+    size_mb, note, state and default, best for this computer first. install:
+    "progress 0.42" lines, then "ready" or "error <why>"; a line "cancel" on
+    stdin stops it. The local-stt extra ships with the brain; nothing here
     installs Python packages."""
     import signal
     import threading
 
     from .audio import local_speech
 
+    args.model = args.model or local_speech.DEFAULT
+    if args.model not in local_speech.MODELS:
+        print(f"error unknown speech model {args.model}; known: {', '.join(local_speech.MODELS)}", flush=True)
+        return 2
     if args.action == "remove":
         try:
             local_speech.remove(args.model)
@@ -1886,6 +1889,9 @@ def cmd_speech_model(args):
             print(f"error {exc}", flush=True)
             return 1
         print("missing", flush=True)
+        return 0
+    if args.action == "status" and args.json:
+        print(json.dumps(local_speech.catalog()), flush=True)
         return 0
     runtime = local_speech.runtime_available()
     if args.action == "status":
@@ -1898,10 +1904,11 @@ def cmd_speech_model(args):
         for spec in local_speech.MODELS:
             print(spec, "ready" if runtime and local_speech.installed(spec) else "missing", flush=True)
         return 0
-    # Cancel in the app is a SIGTERM: exit through the cleanup, which deletes
-    # the partial file.
+    # Cancel in the app is a SIGTERM, or on Windows the word on stdin: exit
+    # through the cleanup, which deletes the partial file.
     if threading.current_thread() is threading.main_thread():
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+        local_speech.cancel_on_request()
     shown = -1
 
     def progress(p):

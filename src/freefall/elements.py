@@ -1,6 +1,7 @@
 """Accessibility element tables from the client (`ax.elements`, PROTOCOL.md).
 
-The client reads the target app's accessibility tree into a numbered table
+The client reads the accessibility tree of the target app (or, with the
+`ax.follow` capability, of the app worked in) into a numbered table
 (id, role, name, value, enabled, rect in the frame's pixels) and pushes it
 when it changes. The planner gets it next to the screenshot and may act on an
 element by id (`press #12`, `type #7 "Jev"`, `focus #3`) instead of guessing
@@ -8,9 +9,11 @@ pixels. The client re-reads the element before acting and refuses with
 `stale_target` when its role, name or frame changed since the table.
 
 Privacy: tables are accepted only from a client that limits capture and input
-to one target app; the client reads only that app's process. Elements whose
-centre is outside the frame are dropped here as well, so nothing the
-screenshot does not show reaches a model through the table.
+to one target app, or that says it follows the app worked in on a screen it
+shares whole; either way the client reads one app's process at a time, and a
+table of another app replaces everything known. Elements whose centre is
+outside the frame are dropped here as well, so nothing the screenshot does not
+show reaches a model through the table.
 """
 
 from __future__ import annotations
@@ -27,6 +30,7 @@ from .commands import element_name, element_role, quote
 MAX_ELEMENTS = 150  # what the prompt may carry; the client sends at most this many
 MAX_WIRE_ELEMENTS = 300  # a table longer than this is refused outright
 MAX_TEXT = 200
+MAX_APP_NAME = 256
 PROMPT_VALUE_CHARS = 60
 # help: the AX help text (tooltip); ancestor: the nearest named ancestor of an
 # element without a name of its own; dialog: the title and text of the dialog,
@@ -93,6 +97,7 @@ class ElementTable:
     elements: dict[int, dict]
     truncated: bool = False
     t: float = field(default_factory=time.monotonic)
+    app: str | None = None  # the app the table is of, when the client says (ax.follow)
 
     def get(self, n: int) -> dict | None:
         return self.elements.get(n)
@@ -142,12 +147,23 @@ class ElementTable:
         return "; ".join(parts)
 
 
+def table_app(data: dict) -> str | None:
+    """The app an `ax.elements` payload is of, or None when it does not say."""
+    app = data.get("app")
+    if app is None:
+        return None
+    if not (isinstance(app, str) and app.strip() and len(app) <= MAX_APP_NAME and app.isprintable()):
+        raise ValueError("invalid element table app")
+    return app.strip()
+
+
 def parse_table(data: dict) -> ElementTable:
     """Validate an `ax.elements` payload. Raises ValueError when malformed.
 
     Keeps elements whose centre lies inside the frame and caps the table at
     MAX_ELEMENTS in the client's order (actionable and enabled first).
     """
+    app = table_app(data)
     table, seq, frame, els = data.get("table"), data.get("frame_seq"), data.get("frame"), data.get("elements")
     if not (isinstance(table, str) and 0 < len(table) <= 64 and table.isprintable()):
         raise ValueError("invalid element table id")
@@ -184,7 +200,7 @@ def parse_table(data: dict) -> ElementTable:
         if len(out) >= MAX_ELEMENTS:
             break
     capped = len(out) >= MAX_ELEMENTS and len(els) > len(out)
-    return ElementTable(table, seq, w, h, out, truncated=data.get("truncated") is True or capped)
+    return ElementTable(table, seq, w, h, out, truncated=data.get("truncated") is True or capped, app=app)
 
 
 class ElementStore:
@@ -203,9 +219,15 @@ class ElementStore:
         self._changed.set()
         self._replaced.set()
 
-    def receive(self, data: dict) -> None:
+    def receive(self, data: dict) -> bool:
         """An `ax.elements` payload: a full table, or `unchanged: true` saying
-        the table it names still holds for a newer frame."""
+        the table it names still holds for a newer frame. One of another app
+        than the last drops what was known first, whatever else is in it.
+        Returns True for that change of app."""
+        app = table_app(data)
+        moved = self.latest is not None and app is not None and app != self.latest.app
+        if moved:
+            self.latest = None
         if data.get("unchanged") is True:
             t, seq, frame = self.latest, data.get("frame_seq"), data.get("frame")
             if (
@@ -217,8 +239,9 @@ class ElementStore:
                 t.frame_seq = max(t.frame_seq, seq)
                 self.received += 1
                 self._changed.set()
-            return
+            return moved
         self.put(parse_table(data))
+        return moved
 
     def clear(self) -> None:
         self.latest = None

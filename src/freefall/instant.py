@@ -24,6 +24,9 @@ model wrote. Anything else, including a phrase that only looks like one of
 these ("open the settings and turn on dark mode", "type a reply to Anna"),
 returns None and goes to the model as before. No model, network or key is
 needed for a match.
+
+This is the part every client has. One that names the capabilities `open` and
+`system` gets much more: phrases.py.
 """
 
 from __future__ import annotations
@@ -167,8 +170,10 @@ class InstantError(ValueError):
 
 @dataclass(frozen=True)
 class Intent:
-    kind: str  # open | scroll | press | click | type | repeat
-    text: str = ""  # open: the name; type: the text
+    kind: str  # open | scroll | press | click | type | repeat | system | clock | sorry
+    # open: the name; type: the text; system: the line after the word; clock:
+    # "time" or "date"; sorry: why it cannot be done
+    text: str = ""
     keys: tuple[str, ...] = ()
     dx: int = 0
     dy: int = 0
@@ -176,6 +181,10 @@ class Intent:
     count: int = 1
     scale: float = 1.0  # repeat: 1 = again, 0.5 = a little more
     pages: float = 0.0  # scroll: signed pages (down > 0); plan() turns it into pixels of the frame
+    # The rest only for clients that open apps and sites (phrases.py).
+    site: str = ""  # open: the address to open when no app or folder has the name
+    maybe: bool = False  # open: "switch to X" may mean something else, so without such an app the model gets it
+    said: str = ""  # open: what it does in words, when that is not the name: "search Google for “cats”"
 
 
 def _quoted(s: str) -> str | None:
@@ -394,7 +403,11 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
     if k == "repeat":
         return [f"scroll {x} {y} {_scaled(intent.dx, intent.scale)} {_scaled(intent.dy, intent.scale)}"]
     if k == "press":
-        return ["press " + "+".join(intent.keys)]
+        return ["press " + "+".join(intent.keys)] * intent.count
+    if k == "system":
+        return ["system " + intent.text]
+    if k == "sorry":
+        raise InstantError(intent.text)
     if k == "type":
         return ["type " + quote(intent.text)]
     if k == "open":

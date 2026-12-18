@@ -14,7 +14,9 @@ use serde_json::{Map, Value};
 
 use std::collections::HashSet;
 
-use freefall_pycompat::text::{is_format_char, is_printable, is_printable_char, len, lower, prefix, round, squash};
+use freefall_pycompat::text::{
+    is_format_char, is_printable, is_printable_char, len, lower, prefix, round, squash, strip,
+};
 
 use crate::commands::{element_name, quote};
 
@@ -23,6 +25,7 @@ pub const MAX_ELEMENTS: usize = 150;
 /// A longer table is refused outright.
 pub const MAX_WIRE_ELEMENTS: usize = 300;
 pub const MAX_TEXT: usize = 200;
+pub const MAX_APP_NAME: usize = 256;
 pub const PROMPT_VALUE_CHARS: usize = 60;
 /// The text fields kept from each element, in Python's order.
 pub const TEXT_KEYS: &[&str] = &[
@@ -90,6 +93,8 @@ pub struct ElementTable {
     pub height: i64,
     pub elements: Vec<(i64, Map<String, Value>)>,
     pub truncated: bool,
+    /// The app the table is of, when the client says (`ax.follow`).
+    pub app: Option<String>,
 }
 
 fn get_int(el: &Map<String, Value>, k: &str) -> i64 {
@@ -174,10 +179,23 @@ impl ElementTable {
     }
 }
 
+/// `table_app`: the app an `ax.elements` payload is of, None when it does
+/// not say.
+fn table_app(data: &Map<String, Value>) -> Result<Option<String>, &'static str> {
+    match data.get("app") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(app)) if !strip(app).is_empty() && len(app) <= MAX_APP_NAME && is_printable(app) => {
+            Ok(Some(strip(app).to_string()))
+        }
+        _ => Err("invalid element table app"),
+    }
+}
+
 /// `parse_table`: validate an `ax.elements` payload, keeping the elements
 /// whose centre lies inside the frame, at most MAX_ELEMENTS in the client's
 /// order. The error is Python's ValueError text.
 pub fn parse_table(data: &Map<String, Value>) -> Result<ElementTable, &'static str> {
+    let app = table_app(data)?;
     let table = match data.get("table") {
         Some(Value::String(t)) if (1..=64).contains(&len(t)) && is_printable(t) => t.clone(),
         _ => return Err("invalid element table id"),
@@ -246,6 +264,7 @@ pub fn parse_table(data: &Map<String, Value>) -> Result<ElementTable, &'static s
         height: h,
         elements: out,
         truncated: data.get("truncated") == Some(&Value::Bool(true)) || capped,
+        app,
     })
 }
 
@@ -273,9 +292,15 @@ impl ElementStore {
     }
 
     /// `receive`: a full table, or `unchanged: true` saying the table it
-    /// names still holds for a newer frame. A malformed table is refused
-    /// and leaves the store as it was.
-    pub fn receive(&mut self, data: &Map<String, Value>) -> Result<(), &'static str> {
+    /// names still holds for a newer frame. One of another app than the last
+    /// drops what was known first (the answer is then true); otherwise a
+    /// malformed table is refused and leaves the store as it was.
+    pub fn receive(&mut self, data: &Map<String, Value>) -> Result<bool, &'static str> {
+        let app = table_app(data)?;
+        let moved = app.is_some() && self.latest.as_ref().is_some_and(|t| t.app != app);
+        if moved {
+            self.latest = None;
+        }
         if data.get("unchanged") == Some(&Value::Bool(true)) {
             if let Some(t) = &mut self.latest
                 && data.get("table").and_then(Value::as_str) == Some(t.table.as_str())
@@ -287,10 +312,10 @@ impl ElementStore {
                 t.frame_seq = t.frame_seq.max(seq);
                 self.received += 1;
             }
-            return Ok(());
+            return Ok(moved);
         }
         self.put(parse_table(data)?);
-        Ok(())
+        Ok(moved)
     }
 
     pub fn clear(&mut self) {
@@ -334,6 +359,27 @@ mod tests {
         );
         assert_eq!(t.lines("norm1000", 1), vec!["#1 button \"Send\" @75,67".to_string()]);
         assert_eq!(t.state_text(40), "button \"Send\"; textfield = \"a b\"");
+    }
+
+    #[test]
+    fn a_table_of_another_app_replaces_everything_known() {
+        let table = |app: &str, id: &str| {
+            obj(json!({"app": app, "table": id, "frame_seq": 1, "frame": [10, 10], "elements": []}))
+        };
+        let mut s = ElementStore::default();
+        assert_eq!(s.receive(&table("Notepad", "t1")), Ok(false));
+        assert_eq!(s.receive(&table("Notepad", "t2")), Ok(false));
+        assert_eq!(s.receive(&table("Paint", "t3")), Ok(true));
+        assert_eq!(s.latest.as_ref().unwrap().app.as_deref(), Some("Paint"));
+        // Also when what comes for the other app is no table: the old one is
+        // of an app nobody works in any more.
+        let mut broken = table("Notepad", "t4");
+        broken.insert("frame".into(), json!([0, 0]));
+        assert!(s.receive(&broken).is_err());
+        assert!(s.latest.is_none());
+        let mut bad = table("Notepad", "t5");
+        bad.insert("app".into(), json!("a\nb"));
+        assert_eq!(s.receive(&bad), Err("invalid element table app"));
     }
 
     #[test]

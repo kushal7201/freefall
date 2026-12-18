@@ -6,6 +6,7 @@ import pytest
 
 from freefall import instant
 from freefall.commands import Command, Rejected, parse_line, quote
+from freefall.open_links import REFUSED, instant_link, link_error
 from freefall.safety.gate import SafetyGate
 from test_brain import make
 from test_instant import ack, client, send, until
@@ -70,6 +71,16 @@ def test_unknown_scheme_never_falls_back_to_a_planner(address):
 )
 def test_malformed_link_is_rejected(address):
     assert isinstance(parse_line("open " + quote(address)), Rejected)
+
+
+@pytest.mark.parametrize("path", [r"C:\Users\me", "C:/Users/me", r"d:\a b", "D:\\", "D:"])
+def test_a_drive_letter_is_a_folder_path_not_a_scheme(path):
+    # The client opens it when it is a folder there (Windows).
+    assert link_error(path) is None and instant_link(path) is None
+    command = parse_line("open " + quote(path))
+    assert isinstance(command, Command) and command.args["text"] == path
+    # Two letters are a scheme again, whatever follows.
+    assert link_error("c" + path) == REFUSED
 
 
 def test_app_folder_and_longer_tasks_keep_their_meaning():

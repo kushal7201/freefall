@@ -378,6 +378,24 @@ def test_denied_element_text_never_reaches_the_client():
     asyncio.run(run())
 
 
+def test_a_table_of_another_app_replaces_everything_known():
+    element = dict(n=1, role="button", title="Save", x=1, y=1, w=10, h=10)
+    table = dict(table="t1", frame_seq=1, frame=[100, 100], elements=[element], app="Word")
+    store = ElementStore()
+    assert store.receive(table) is False and store.latest.app == "Word"
+    assert store.receive(table | dict(table="t2", frame_seq=2)) is False
+    # Another app: the old table is gone before anything else is read.
+    assert store.receive(dict(table="t2", frame_seq=3, frame=[100, 100], unchanged=True, app="Mail")) is True
+    assert store.latest is None
+    store.receive(table)
+    with pytest.raises(ValueError):
+        store.receive(table | dict(app="Mail", elements="none"))
+    assert store.latest is None
+    for bad in ("", "x" * 257, "a\nb", 5):
+        with pytest.raises(ValueError, match="app"):
+            store.receive(table | dict(app=bad))
+
+
 def test_tables_only_from_a_target_app_client():
     async def run():
         async with client(target=None) as (ws, s):

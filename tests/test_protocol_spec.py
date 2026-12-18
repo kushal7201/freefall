@@ -5,8 +5,9 @@ the Python brain and the Swift client. No sockets, no models, no OS input.
 - the brain receives exactly the client-to-brain events and emits exactly the
   brain-to-client events, with keyword fields the spec knows;
 - every text frame a fake dry-run session emits validates;
-- Protocol.swift declares the same events, and its Codable fields agree with
-  the spec (names, JSON types, and what may be missing or null).
+- Protocol.swift declares the same events (one that goes with a capability may
+  be missing: only clients that name the capability know it), and its Codable
+  fields agree with the spec (names, JSON types, and what may be missing or null).
 """
 
 import ast
@@ -51,6 +52,11 @@ def events(direction: str) -> dict[str, str]:
             for ev in d.get("x-events", []):
                 out[ev] = name
     return out
+
+
+def every_client_knows(direction: str) -> set[str]:
+    """The events without an `x-capability`: part of every client."""
+    return {ev for ev, name in events(direction).items() if "x-capability" not in DEFS[name]}
 
 
 def envelope(kind: str, data: dict) -> dict:
@@ -312,6 +318,60 @@ def test_every_frame_of_a_fake_dry_run_session_validates(brain_os, monkeypatch):
     assert used == [{"darwin": "press cmd+delete", "win32": "press shift+del"}[brain_os]], used
 
 
+def test_every_frame_of_a_whole_screen_windows_session_validates(monkeypatch):
+    """The same for a client that opens apps, runs `system` lines, says of
+    which app each element table is and reads text: its events and the brain's."""
+    from brain_host import as_brain_host
+    from pc_client import CAPABILITIES, planner
+
+    as_brain_host(monkeypatch, "windows")
+    planner(monkeypatch, "Short.")
+    over = ("done", "stopped")
+
+    async def run():
+        ws = FakeWS()
+        s = Session(Config(provider="openai:test", decider="fake", stt="fake:search"), ws)
+        sent: list = []
+        create = dict(mode="background", modes=["background"], platform="windows", capabilities=CAPABILITIES)
+        assert not errors(envelope("session.create", create))
+        await s.create(create)
+        s.media(HEADER.pack(1, 0.5, 17) + jpeg())
+        element = {"n": 1, "role": "button", "title": "Search", "x": 10, "y": 10, "w": 20, "h": 10}
+        table = dict(table="t1", frame_seq=17, frame=[128, 96], elements=[element], app="Notepad")
+        await client_says(s, "ax.elements", sent, **table)
+        await client_says(s, "client.state", sent, held=[], frontmost_app="Notepad", pointer={"x": 10, "y": 10})
+        for text in ("set the volume to 40", "shut down", "make this shorter"):
+            await client_says(s, "input.text.append", sent, text=text)
+            async with asyncio.timeout(15):
+                while True:
+                    ev = await ws.queue.get()
+                    d = ev["data"]
+                    if ev["type"] == "computer.commands":
+                        results = [
+                            dict(cmd_id=c["cmd_id"], ok=True, at=1.0, observed={"via": "system", "text": "Volume 40 %"})
+                            for c in d["cmds"]
+                        ]
+                        await client_says(s, "computer.command.results", sent, results=results)
+                    elif ev["type"] == "confirm.request":
+                        await client_says(s, "confirm.reply", sent, confirm_id=d["confirm_id"], approved=False)
+                    elif ev["type"] == "text.query":
+                        answer = dict(app="Notepad", text="A long text.", truncated=False)
+                        await client_says(s, "text.result", sent, query_id=d["query_id"], **answer)
+                    elif ev["type"] == "task.updated" and d["state"] in over:
+                        break
+            await s.job
+        await client_says(s, "input.audio.end", sent, pointer={"x": 10, "y": 10})
+        await s.close()
+        return ws.text
+
+    frames = asyncio.run(run())
+    bad = [(f["type"], errors(f)) for f in frames if errors(f)]
+    assert not bad, bad
+    assert {"text.query", "confirm.request", "computer.commands", "error"} <= {f["type"] for f in frames}
+    lines = [c["line"] for f in frames if f["type"] == "computer.commands" for c in f["data"]["cmds"]]
+    assert lines == ["system volume set 40", 'answer "Short." @text']
+
+
 # ------------------------------------------------------------------ Swift client (static)
 def swift_source() -> str:
     for rel in ("app/Sources/FreefallCore/Protocol.swift", "clients/macos/Sources/FreefallCore/Protocol.swift"):
@@ -407,8 +467,8 @@ def compatible(swift: str, types: set[str] | None) -> bool:
 
 def test_swift_declares_the_same_events():
     names = swift_event_names(swift_source())
-    assert names[C2B] == set(events(C2B))
-    assert names[B2C] == set(events(B2C))
+    for direction in (C2B, B2C):
+        assert every_client_knows(direction) <= names[direction] <= set(events(direction))
 
 
 def test_swift_codable_fields_agree_with_the_spec():

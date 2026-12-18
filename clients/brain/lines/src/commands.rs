@@ -20,7 +20,7 @@ use crate::links::link_error;
 
 pub const VERBS: &[&str] = &[
     "move", "click", "double", "drag", "scroll", "type", "press", "hold", "release", "wait", "inspect", "say", "done",
-    "task", "note", "point", "focus", "open", "ink", "copy",
+    "task", "note", "point", "focus", "open", "ink", "copy", "system",
 ];
 pub const VERB_ALIASES: &[(&str, &str)] = &[
     ("doubleclick", "double"),
@@ -49,6 +49,39 @@ pub const MAX_OPEN_CHARS: usize = 200;
 pub const MAX_LABEL_CHARS: usize = 120;
 pub const MAX_ELEMENT_ID: i64 = 100_000;
 pub const GRID: i64 = 1000;
+/// `system ...` lines: the computer's own settings and commands.
+pub const SYSTEM_LEVELS: &[&str] = &["volume", "brightness"];
+pub const SYSTEM_WORDS: &[(&str, &[&str])] = &[
+    ("mute", &["on", "off", "toggle"]),
+    ("media", &["play", "next", "previous", "stop"]),
+    (
+        "window",
+        &[
+            "minimize",
+            "maximize",
+            "restore",
+            "close",
+            "left",
+            "right",
+            "next",
+            "screenshot",
+        ],
+    ),
+];
+pub const SYSTEM_PLAIN: &[&str] = &[
+    "desktop",
+    "screenshot",
+    "lock",
+    "sleep",
+    "restart",
+    "shutdown",
+    "signout",
+    "battery",
+];
+/// Percent points of an up or down without a number.
+pub const SYSTEM_STEP: i64 = 10;
+pub const MAX_TIMER_S: i64 = 24 * 60 * 60;
+pub const MAX_TIMER_LABEL: usize = 80;
 pub const NAME_KEYS: &[&str] = &["title", "label", "placeholder", "help", "id"];
 
 /// Every verb the parser knows, drawing verbs included.
@@ -167,6 +200,7 @@ pub(crate) struct Res {
     pub click_count: PyRe,
     pub task_id: PyRe,
     pub fence_tag: PyRe,
+    pub timer: PyRe,
 }
 
 const NUM: &str = r"-?\d+(?:\.\d+)?";
@@ -189,6 +223,13 @@ pub(crate) fn res() -> &'static Res {
             click_count: PyRe::plain(r"x[1-3]"),
             task_id: PyRe::plain(r"[0-9]{1,18}"),
             fence_tag: PyRe::plain(r"[A-Za-z0-9_-]+"),
+            timer: PyRe::new(
+                r"timer[\s,]+([^\s,]+)(.*)$",
+                Flags {
+                    ignore_case: true,
+                    ..dotall
+                },
+            ),
         }
     })
 }
@@ -437,6 +478,95 @@ fn element_line(
     Some(Parsed::Command(cmd))
 }
 
+/// `_system`: the args of a `system` line (`what`, and `how`, `n`, `seconds`
+/// or `label`), why it is malformed (Err), or None when the word after
+/// `system` is no action ("system settings are open" is prose).
+fn system(rest: &str) -> Option<Result<Map<String, Value>, String>> {
+    let r = res();
+    let lowered = lower(rest);
+    let toks: Vec<&str> = r.sep.split(&lowered).into_iter().filter(|t| !t.is_empty()).collect();
+    let what = toks.first().copied().unwrap_or("");
+    let how = toks.get(1).copied();
+    let words = SYSTEM_WORDS.iter().find(|(w, _)| *w == what).map(|(_, hows)| *hows);
+    let (args, used) = if SYSTEM_LEVELS.contains(&what) {
+        let Some(how) = how.filter(|h| ["up", "down", "set"].contains(h) && (*h != "set" || toks.len() > 2)) else {
+            return Some(Err(format!("system {what} needs up [N], down [N] or set N")));
+        };
+        let n = match toks.get(2) {
+            Some(t) => number(t.strip_suffix('%').unwrap_or(t)),
+            None => Some(SYSTEM_STEP),
+        };
+        let Some(n) = n.filter(|n| (0..=100).contains(n)) else {
+            return Some(Err(format!("system {what} takes a level from 0 to 100")));
+        };
+        (args! {"what" => what, "how" => how, "n" => n}, 3)
+    } else if let Some(hows) = words {
+        let how = match (what, how) {
+            ("mute", None) => Some("toggle"),
+            ("media", Some("pause")) => Some("play"), // one key: whichever is next
+            (_, how) => how,
+        };
+        let Some(how) = how.filter(|h| hows.contains(h)) else {
+            return Some(Err(format!("system {what} needs one of: {}", hows.join(", "))));
+        };
+        (args! {"what" => what, "how" => how}, 2)
+    } else if what == "timer" && how == Some("cancel") {
+        (args! {"what" => what, "how" => "cancel"}, 2)
+    } else if what == "timer" {
+        let m = r.timer.match_(rest);
+        let seconds = m.as_ref().and_then(|m| number(group(m, 1)));
+        let (Some(m), Some(seconds)) = (m, seconds.filter(|s| (1..=MAX_TIMER_S).contains(s))) else {
+            return Some(Err(format!(
+                "system timer needs 1 to {MAX_TIMER_S} SECONDS: system timer 600 \"label\""
+            )));
+        };
+        // The label keeps its case, so it is read from the line as written.
+        if unterminated_quote(group(&m, 2)) {
+            return Some(Err("unterminated quoted string".into()));
+        }
+        let label = text::squash(&unquote(group(&m, 2)));
+        if len(&label) > MAX_TIMER_LABEL || !is_printable(&label) {
+            return Some(Err(format!(
+                "system timer takes a label of at most {MAX_TIMER_LABEL} printable chars"
+            )));
+        }
+        return Some(Ok(
+            args! {"what" => what, "how" => "start", "seconds" => seconds, "label" => label},
+        ));
+    } else if SYSTEM_PLAIN.contains(&what) {
+        (args! {"what" => what}, 1)
+    } else {
+        return None;
+    };
+    if toks.len() > used {
+        // `system lock the door` is not `system lock`.
+        return Some(Err(format!("system {what} takes no more than that")));
+    }
+    Some(Ok(args))
+}
+
+/// The canonical `system` line for parsed args: what the client gets.
+pub fn system_line(args: &Map<String, Value>) -> String {
+    let s = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or("");
+    let n = |k: &str| args.get(k).and_then(Value::as_i64).unwrap_or(0);
+    let (what, how) = (s("what"), s("how"));
+    if SYSTEM_LEVELS.contains(&what) {
+        return format!("system {what} {how} {}", n("n"));
+    }
+    if how == "start" {
+        let label = match s("label") {
+            "" => String::new(),
+            l => format!(" {}", quote(l)),
+        };
+        return format!("system timer {}{label}", n("seconds"));
+    }
+    if how.is_empty() {
+        format!("system {what}")
+    } else {
+        format!("system {what} {how}")
+    }
+}
+
 /// The screenshot bounds a point must fall in (None: any non-negative point).
 #[derive(Debug, Clone, Copy)]
 pub struct Bounds {
@@ -561,6 +691,21 @@ pub fn parse_line(
             }
         }
         return Some(Parsed::Command(Command::new(&verb, args! {"text" => t}, raw, index)));
+    }
+
+    if verb == "system" {
+        return match system(&rest)? {
+            Ok(a) => {
+                let mut cmd = Command::new("system", a, "", index);
+                cmd.raw = system_line(&cmd.args);
+                if cmd.raw != raw {
+                    cmd.source = Some(raw.into());
+                }
+                Some(Parsed::Command(cmd))
+            }
+            Err(_) if first_upper(&verb_word) => None,
+            Err(reason) => bad(reason),
+        };
     }
 
     let tokens: Vec<&str> = r.sep.split(&rest).into_iter().filter(|t| !t.is_empty()).collect();

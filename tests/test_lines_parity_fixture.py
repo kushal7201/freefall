@@ -179,6 +179,7 @@ def _table_out(t) -> dict:
         "few": t.lines("pixels", 3),
         "state": t.state_text(),
         "state2": t.state_text(2),
+        **({"app": t.app} if t.app else {}),
     }
 
 
@@ -203,7 +204,7 @@ def test_element_tables_and_stores_are_the_same():
             r = None
             if op[0] == "receive":
                 try:
-                    s.receive(op[1])
+                    r = s.receive(op[1]) or None  # True: the table is of another app
                 except ValueError as e:
                     r = str(e)
             elif op[0] == "put":
