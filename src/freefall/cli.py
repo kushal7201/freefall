@@ -1787,11 +1787,13 @@ def exit_with_app(stdin=None) -> None:
     import signal
     import threading
 
+    from . import pipes
+
     stream = stdin or sys.stdin.buffer
 
     def watch():
         try:
-            while stream.read(4096):
+            for _ in pipes.chunks(stream.fileno()):
                 pass
         except (OSError, ValueError):
             pass

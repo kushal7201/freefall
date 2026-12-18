@@ -38,6 +38,8 @@ from typing import BinaryIO, Callable, Iterable
 
 import httpx
 
+from .. import pipes
+
 RATE = 16_000
 # More is slower for Parakeet on the machines measured. Two on Windows, so a
 # small laptop stays usable while it listens.
@@ -581,7 +583,7 @@ def cancel_on_request() -> None:
     def watch() -> None:
         heard = b""
         try:
-            while data := os.read(fd, 256):  # not sys.stdin: it must not be locked when the program ends
+            for data in pipes.chunks(fd):  # not sys.stdin: it must not be locked when the program ends
                 heard = (heard + data)[-256:]
                 if b"cancel" in heard:
                     _thread.interrupt_main(signal.SIGTERM)
