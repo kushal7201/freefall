@@ -22,7 +22,7 @@ from functools import lru_cache
 from importlib import resources
 from urllib.parse import quote
 
-from . import ground, sites
+from . import ground, instant, sites
 from .commands import MAX_TIMER_S, element_dialog
 from .instant import is_browser
 from .spoken import wording
@@ -57,6 +57,60 @@ class Step:
     optional: bool = False  # go on when it is not there
     sure: bool = False  # key: Enter here searches or names something, it sends nothing
     then: str = ""  # the last step: what was done, in place of every step of it
+
+
+_PHOTO = re.compile(
+    r"^(?:(?:take|click|snap|shoot)\s+(?:a|my|me\s+a|another)\s+(?:photo|picture|pic|selfie)(?:\s+(?:of\s+me|with\s+(?:the|my)\s+(?:camera|webcam)))?)$",
+    re.I,
+)
+
+
+_KIND = r"(?:files?|documents?|folders?|pdfs?|photos?|pictures?|videos?|spreadsheets?|presentations?)"
+_FIND_FILE = re.compile(
+    rf"^(?:(?:find|search(?:\s+for)?|look\s+for|locate)\s+(?:me\s+)?|where\s+(?:is|are)\s+)(?:(?:the|a|an|all|all\s+the)\s+{_KIND}|(?:all\s+)?my\s+{_KIND}(?:\s+of)?|{_KIND}(?=\s+(?:called|named|about)\b))"
+    r"\s+(?:(?:that\s+(?:is|are)\s+)?(?:called|named|titled|with\s+the\s+name|about)\s+)?(?!(?:in|on|from|here|i|that|of|with)\b)[\"'“]?(?P<name>[^\"'“”\\/:*?<>|]{2,60}?)[\"'”]?$",
+    re.I,
+)
+_NO_FILE = re.compile(r"^(?:menu|tab|button|explorer|name|size|path|manager|type|option|icon)s?$", re.I)
+_LAST_FILE = re.compile(
+    r"^(?:open|show(?:\s+me)?|view|launch)\s+(?:the\s+|my\s+)?(?:last|latest|newest|most\s+recent|recent)\s+(?:(?P<what>download|screenshot)(?:ed\s+(?:file|document|thing|one))?|(?:file|document|thing|one)\s+(?:that\s+)?(?:i|we)\s+(?:just\s+)?(?P<what2>download)ed)$"
+    r"|^(?:open|show(?:\s+me)?|view)\s+(?:the\s+|what\s+)(?:(?:file|document|thing)\s+)?(?:that\s+)?i\s+(?:just\s+|last\s+)?(?P<what3>download)ed$",
+    re.I,
+)
+_CLOSE_ALL = re.compile(
+    r"^(?:close|quit|exit|kill)\s+(?:all|everything|every)(?:\s+(?:of\s+)?(?:(?:my|the)\s+)?(?:open\s+)?(?:windows?|apps?|programs?))?$",
+    re.I,
+)
+_EMPTY_BIN = re.compile(r"^(?:empty|clear|clean)(?:\s+out)?\s+(?:the\s+|my\s+)?(?:recycle\s+bin|trash|bin)$", re.I)
+
+
+def _places(s: str) -> tuple[Step, ...] | None:
+    """Files by their name, the newest one, and what is better done by hand."""
+    if m := _LAST_FILE.match(s):
+        what = (m["what"] or m["what2"] or m["what3"]).lower()
+        return (Step("open", f"my last {what}", then=f"Opened your last {what}"),)
+    if (m := _FIND_FILE.match(s)) and not _NO_FILE.match(m["name"]):
+        name = re.sub(r"\s+(?:file|document|folder)$", "", m["name"].strip(), flags=re.I)
+        return (Step("open", f"files called {name}", then=f"Looking for “{name}” in your folders"),)
+    if _CLOSE_ALL.match(s):
+        tip = (
+            "I close one window at a time, so nothing unsaved is lost. Say “close this window”, or “show the desktop” "
+            "to put all of them away."
+        )
+        return (Step("look", tip),)
+    if _EMPTY_BIN.match(s):
+        tip = "Look through it once. “Empty Recycle Bin” at the top deletes all of it for good."
+        return (Step("open", "Recycle Bin"), Step("look", tip))
+    return None
+
+
+def _photo(s: str) -> tuple[Step, ...] | None:
+    if not _PHOTO.match(s):
+        return None
+    return (
+        Step("open", "Camera"),
+        Step("press", names=("Take Photo", "Take a photo"), then="Took a photo. It is in your Pictures"),
+    )
 
 
 def writes(steps: tuple[Step, ...]) -> bool:
@@ -212,6 +266,64 @@ def _settings(s: str) -> tuple[Step, ...] | None:
     return None
 
 
+_PAGE = re.compile(
+    r"^(?:(?:the|my|windows)\s+)*(?P<what>[\w][\w &/-]{1,40}?)\s+(?:settings?|preferences|options)(?:\s+(?:page|in\s+windows))?$",
+    re.I,
+)
+# A switch of Windows said on its own: "Bluetooth", "night light".
+_BARE = (
+    "bluetooth|wifi|vpn|hotspot|mobile hotspot|night light|blue light filter|airplane mode|flight mode|battery saver"
+    "|focus assist|do not disturb|clipboard history|nearby sharing"
+).split("|")
+_TROUBLE = re.compile(
+    r"^(?:(?:my|the)\s+)?(?P<what>[\w][\w &/-]{1,30}?)\s+(?:(?:is|are)\s+not|isn't|aren't|not|does\s+not|doesn't|do\s+not|don't|did\s+not|won't|will\s+not|can't|cannot|stopped|keeps?)"
+    r"\s+(?:work(?:ing)?|connect(?:ing|ed)?|turn(?:ing)?\s+on|show(?:ing)?(?:\s+up)?|found|detected|print(?:ing)?|disconnecting|dropping|respond(?:ing)?)(?:\s+(?:anymore|any\s+more|now|today|properly|again))?$"
+    r"|^(?:fix|troubleshoot|repair)\s+(?:my\s+|the\s+)?(?P<what2>[\w][\w &/-]{1,30}?)(?:\s+(?:problems?|issues?|connection))?$"
+    r"|^(?:there\s+is\s+|i\s+have\s+|i\s+hear\s+|i\s+get\s+)?no\s+(?P<what3>sound|audio|internet|wi-?fi|bluetooth|network)(?:\s+(?:on|in|from)\s+(?:my|this|the)\s+\w+)?$"
+    r"|^(?:problems?|trouble|issues?)\s+with\s+(?:my\s+|the\s+)?(?P<what4>[\w][\w &/-]{1,30})$",
+    re.I,
+)
+# What people call the part, where the page has another name for it.
+_PART_PAGE = {
+    "mic": "microphone",
+    "speaker": "sound",
+    "speakers": "sound",
+    "internet": "network",
+    "keyboard": "typing",
+    "screen": "display",
+}
+
+
+# "Is Bluetooth on?": the page says it. A model can only guess.
+_IS_ON = re.compile(
+    r"^(?:is|are)\s+(?:my\s+|the\s+)?(?P<what>[\w][\w &/-]{1,40}?)\s+(?:(?:turned|switched)\s+)?(?:on|off|enabled|disabled|active)(?:\s+(?:or\s+off|right\s+now|now))?$",
+    re.I,
+)
+
+
+def _page(s: str) -> tuple[Step, ...] | None:
+    """A page of Settings by its name, and the page of what does not work."""
+    if (m := _IS_ON.match(s)) and (page := page_with(m["what"])) is not None:
+        return (Step("open", page[0].open), Step("look", f"Here Windows shows whether {page[1]} is on."))
+    plain = " ".join(ground.key_words(s))
+    if plain in {" ".join(ground.key_words(b)) for b in _BARE} and (page := page_for(s)):
+        return (Step("open", page.open), Step("look", "Here is where you change that."))
+    if m := _PAGE.match(s):
+        what = m["what"].strip()
+        page = page_for(what)
+        if page and set(ground.key_words(what)) <= {w for p in (page.name, *page.also) for w in ground.key_words(p)}:
+            return (Step("open", page.open),)
+        return None
+    if m := _TROUBLE.match(s):
+        what = (m["what"] or m["what2"] or m["what3"] or m["what4"]).strip().lower()
+        if page := page_for(_PART_PAGE.get(what, what)):
+            tip = (
+                "Here are its settings. Windows can also look for the problem itself: say “open troubleshoot settings”."
+            )
+            return (Step("open", page.open), Step("look", tip))
+    return None
+
+
 # Where one writes, by the names people say.
 _EDITORS = (
     r"notepad|note\s?pad|wordpad|word\s?pad|(?:microsoft\s+)?word|(?:microsoft\s+)?excel|sticky\s+notes?|one\s?note|notion"
@@ -224,7 +336,7 @@ _THING = (
     r"|questions?|sentences?|lines?|quotes?|toast|invitation|reminder|reasons?|steps|caption|bio|story|text)\b"
 )
 _WRITE_IN = re.compile(
-    rf"^(?:write|draft|compose|create|make|put|add|generate)\s+(?P<what>.+?)\s+(?:in|into|on|to|inside|using)\s+{_PLACE}$",
+    rf"^(?P<verb>write|type|draft|compose|create|make|put|add|generate)\s+(?P<what>.+?)\s+(?:in|into|on|to|inside|using)\s+{_PLACE}$",
     re.I,
 )
 _OPEN_WRITE = re.compile(
@@ -243,6 +355,24 @@ def composes(what: str) -> bool:
     return bool(re.match(rf"(?:me\s+)?(?:an?|some|the|two|three|four|five|ten|\d+|my)?\s*{_THING}", what, re.I))
 
 
+# "write hello in Notepad": words to type as they are. Anything that could be
+# a subject is left to the model.
+_SUBJECT = re.compile(
+    r"^(?:an?|some|the|my|our|me|us|about|how|why|what|when|where|who|something|anything|all)\b|\b(?:about|for|explaining|describing|code|program"
+    r"|function|table|html|css|python|java\w*|sql|lyrics|words?|paragraphs?|lines?)\b",
+    re.I,
+)
+
+
+def _literal(what: str) -> str | None:
+    """The words in "write hello world in Notepad", or None."""
+    s = what.strip()
+    if quoted := instant._quoted(s):
+        return quoted
+    s = re.sub(r"^(?:the\s+)?(?:words?|text)\s+(?=\S)", "", s, flags=re.I)
+    return s if s and len(s.split()) <= 12 and not _SUBJECT.search(s) else None
+
+
 _APP_FOR = {"a new document": "Word", "a document": "Word", "word document": "Word"}
 
 
@@ -256,10 +386,16 @@ def _app_name(said: str) -> str:
 
 
 def _write(s: str) -> tuple[Step, ...] | None:
-    if m := _WRITE_IN.match(s) or _OPEN_WRITE.match(s):
-        if composes(m["what"]):
-            return (Step("open", _app_name(m["app"])), Step("write", m["what"].strip()))
-        return None  # the words themselves: an instant command types them
+    if m := _WRITE_IN.match(s):
+        app, what, verb = Step("open", _app_name(m["app"])), m["what"].strip(), m["verb"].lower()
+        if composes(what):
+            return (app, Step("write", what))
+        words = instant._quoted(what) or what if verb == "type" else _literal(what)
+        if words and verb in ("type", "write", "put", "add"):
+            return (app, Step("type", text=words))
+        return (app, Step("write", what)) if verb in ("write", "draft", "compose", "generate") else None
+    if (m := _OPEN_WRITE.match(s)) and composes(m["what"]):
+        return (Step("open", _app_name(m["app"])), Step("write", m["what"].strip()))
     if (m := _WRITE_HERE.match(s)) and composes(m["what"]):
         return (Step("write", m["what"].strip()),)
     return None
@@ -360,7 +496,7 @@ def mail_link(to: str, subject: str, body: str) -> str:
 
 
 _PLAY = re.compile(
-    r"^(?:play|put\s+on|listen\s+to|watch)\s+(?:me\s+)?(?:some\s+|the\s+(?:song|video|track)\s+|a\s+)?(?P<what>.+?)"
+    r"^(?:play|put\s+on|listen\s+to|hear|watch)\s+(?:me\s+)?(?:some\s+|the\s+(?:song|video|track)\s+|a\s+)?(?P<what>.+?)"
     r"(?:\s+(?:on|from|in|with)\s+(?P<where>you\s?tube(?:\s+music)?|spotify))?$",
     re.I,
 )
@@ -372,7 +508,15 @@ _PLAYER = re.compile(
 )
 
 
+# Nothing named, but not "play": that is the key of what is already there.
+_ANY_MUSIC = re.compile(
+    r"^(?:play|put\s+on|listen\s+to|hear)\s+(?:me\s+)?(?:some|any|a\s+few|nice|good)\s+(?:music|songs?|tunes?)$", re.I
+)
+
+
 def _play(s: str, app: str | None) -> tuple[Step, ...] | None:
+    if _ANY_MUSIC.match(s):
+        s = "play popular music mix"
     m = _PLAY.match(s)
     if not m or _PLAYER.match(m["what"].strip()) or len(m["what"]) > 100:
         return None
@@ -393,9 +537,33 @@ def _play(s: str, app: str | None) -> tuple[Step, ...] | None:
 
 
 _MESSENGERS = re.compile(r"\b(?:whats\s?app|telegram|signal|messenger|teams|slack|discord|instagram)\b", re.I)
+_VIA = r"whats\s?app|telegram|signal|messenger|teams|slack|discord|instagram"
 _MESSAGE = re.compile(
-    r"^(?:(?:tell|message|text|whats\s?app|ping|dm)|(?:send|write)\s+(?:a\s+)?(?:message|text|whats\s?app)\s+to)\s+(?:to\s+)?(?P<rest>.+?)"
-    r"(?:\s+(?:on|in|via|over|using|through)\s+(?P<app>whats\s?app|telegram|signal|messenger|teams|slack|discord|instagram))?$",
+    r"^(?:(?:tell|message|text|whats\s?app|ping|dm|msg)|(?:send|write|drop)\s+(?:an?\s+)?(?:message|text|msg|dm|note)\s+to)\s+(?:to\s+)?(?P<rest>.+)$",
+    re.I,
+)
+# The app, wherever it stands in the request.
+_ON_APP = re.compile(
+    rf"\s+(?:on|in|via|over|using|through|from)\s+(?:my\s+|the\s+)?(?P<app>{_VIA})(?:\s+(?:app|group|chat))?\b", re.I
+)
+_OPEN_APP = re.compile(
+    rf"^(?:(?:open|go\s+to|start|launch|use)\s+(?:my\s+|the\s+)?(?P<app>{_VIA})(?:\s+app)?(?:\s*,?\s*(?:and\s+)?then\s+|\s*,\s*|\s+and\s+)"
+    rf"|(?:in|on|using)\s+(?P<app2>{_VIA})\s*,?\s+)(?P<rest>.+)$",
+    re.I,
+)
+_APP_MESSAGE = re.compile(
+    rf"^(?:send|write|drop)\s+(?:an?\s+)?(?P<app>{_VIA})(?:\s+(?:message|text|msg))?\s+to\s+(?P<rest>.+)$", re.I
+)
+# "send hi to mom", "send mom a message saying hi"
+_SEND_TO = re.compile(
+    r"^(?:send|say|write)\s+[\"'“]?(?P<what>.+?)[\"'”]?\s+to\s+(?P<who>(?:my\s+)?[\w'-]+(?:\s+[\w'-]+){0,2})$", re.I
+)
+_SEND_A = re.compile(
+    r"^(?:send|write|drop)\s+(?P<who>(?:my\s+)?[\w'-]+(?:\s+(?!an?\b)[\w'-]+)?)\s+(?:an?\s+)?(?:message|text|msg|note)\s*(?:,|:|\bsaying\b(?:\s+that)?|\bthat\b|\band\s+say\b|\bto\s+say\b)\s*(?P<what>.+)$",
+    re.I,
+)
+_NO_MESSAGE = re.compile(
+    r"^(?:an?\s+)?(?:message|text|msg|photo|picture|file|video|image|document|location|contact|this|it|that|these)\b",
     re.I,
 )
 _WHO_WHAT = re.compile(
@@ -434,32 +602,53 @@ def _reply(s: str, app: str | None) -> tuple[Step, ...] | None:
 _MESSAGE_FIELD = ("Type a message", "Message", "Write a message", "Type a reply", "Reply")
 
 
-def _message(s: str, app: str | None, table) -> tuple[Step, ...] | None:
-    m = _MESSAGE.match(s)
-    here = bool(app and _MESSENGERS.search(app))
-    if not m or not (m["app"] or here):
-        return None
-    rest = m["rest"].strip()
-    who = what = ""
+def _who_what(rest: str, table) -> tuple[str, str] | None:
+    """(who, what) of "mom I am late"."""
     # The name of a chat that shows beats any guess where the name ends.
     words = rest.split()
     for n in range(min(4, len(words) - 1), 0, -1):
         if ground.find(" ".join(words[:n]), table) is not None:
             while n > 1 and words[n - 1].lower() in ("that", "saying", "to", "and"):
                 n -= 1
-            who, what = " ".join(words[:n]), " ".join(words[n:])
-            break
-    if not who:
-        if not (split := _WHO_WHAT.match(rest)):
-            return None
-        who, what = split["who"].strip(), split["what"].strip()
-    what = re.sub(r"^(?:that|saying(?:\s+that)?|to\s+say(?:\s+that)?)\s+", "", what, flags=re.I).strip(" \"'")
-    if not what:
+            return " ".join(words[:n]), " ".join(words[n:])
+    split = _WHO_WHAT.match(rest)
+    return (split["who"].strip(), split["what"].strip()) if split else None
+
+
+def _message(s: str, app: str | None, table) -> tuple[Step, ...] | None:
+    """A message to somebody, with the app named anywhere in the request, or
+    sent from the messenger one is in."""
+    via = ""
+    if m := _OPEN_APP.match(s):
+        via, s = m["app"] or m["app2"], m["rest"].strip()
+    elif m := _APP_MESSAGE.match(s):
+        via, s = m["app"], f"message {m['rest'].strip()}"
+    elif m := re.match(rf"({_VIA})\s+(?=\S+\s+\S)", s, re.I):  # "WhatsApp mom that I am late"
+        via, s = m[1], "message " + s[m.end() :]
+    if (m := _ON_APP.search(s)) and not via:
+        via, s = m["app"], s[: m.start()] + s[m.end() :]
+    here = bool(app and _MESSENGERS.search(app))
+    if not (via or here):
+        return None
+    found = None
+    if m := _SEND_A.match(s):
+        found = (m["who"], m["what"])
+    elif (m := _SEND_TO.match(s)) and not _NO_MESSAGE.match(m["what"]):
+        found = (m["who"], m["what"])
+    elif m := _MESSAGE.match(s):
+        found = _who_what(m["rest"].strip(), table)
+    if not found:
+        return None
+    who = found[0].strip()
+    what = re.sub(r"^(?:that|saying(?:\s+that)?|to\s+say(?:\s+that)?)\s+", "", found[1].strip(), flags=re.I).strip(
+        " \"'“”"
+    )
+    if not who or not what or who.lower() in ("me", "you", "it", "them", "everyone"):
         return None
     what = what[0].upper() + what[1:]
     steps = []
-    if m["app"] and not (here and m["app"].lower().replace(" ", "") in app.lower().replace(" ", "")):
-        steps.append(Step("open", m["app"]))
+    if via and not (here and via.lower().replace(" ", "") in app.lower().replace(" ", "")):
+        steps.append(Step("open", "WhatsApp" if via.lower().replace(" ", "") == "whatsapp" else via))
     return (
         *steps,
         Step("chat", who),
@@ -593,11 +782,13 @@ def match(
     if not s:
         return None
     if first:
-        return _in_app(s, app, table) or _play(s, app)
+        return _places(s) or _in_app(s, app, table) or _play(s, app)
     if "system" in can and (found := _alarm(s, now)):
         return found
     return (
         _settings(s)
+        or _page(s)
+        or _photo(s)
         or _write(s)
         or _save_as(s, app)
         or _files(s, app)

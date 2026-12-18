@@ -21,7 +21,7 @@ from .. import text_tools
 from ..brain import lite
 from ..brain.loop import RunResult
 from ..brain.stream_guard import StreamGuard
-from ..commands import quote
+from ..commands import quote_in_line
 from ..config import Config
 from ..draw import MAX_ANSWER
 from ..instant import is_browser
@@ -31,6 +31,7 @@ from ..safety import egress
 from ..text_tools import Ask
 
 CARD = "text"  # the card's @id: each new version replaces the one before
+ALOUD = "aloud"  # the one of a text to read aloud: the Windows app reads it
 EVERY_S = 1.0  # between two versions while the model writes
 READ_S = 6.0  # the client reads a long page
 ANSWER_S = 5 * 60  # "make it shorter" means the answer this long
@@ -109,8 +110,8 @@ async def _screen(s, app: str | None, chars: int) -> tuple[str, str, bool]:
 class _Card:
     """The answer on the screen."""
 
-    def __init__(self, s, b):
-        self.s, self.b = s, b
+    def __init__(self, s, b, name: str = CARD):
+        self.s, self.b, self.name = s, b, name
         self.draws = "draw" in s.capabilities
         self.shown = ""
 
@@ -120,13 +121,14 @@ class _Card:
             return None
         if len(text) > MAX_ANSWER:
             text = text[: MAX_ANSWER - 1].rstrip() + "…"
-        error = await self.b.show(f"answer {quote(text)} @{CARD}")
+        error = await self.b.show(f"answer {quote_in_line(text)} @{self.name}")
         self.shown = text if error is None else self.shown
         return error
 
 
-async def write(provider, messages, max_tokens: int, card: _Card) -> tuple[str, bool]:
-    """The model's answer, shown as it grows, and whether it was cut off."""
+async def write(provider, messages, max_tokens: int, card: _Card, hold=lambda draft: False) -> tuple[str, bool]:
+    """The model's answer, shown as it grows, and whether it was cut off.
+    `hold`: a draft that is not shown yet."""
     guard = StreamGuard()
     reply, last, whole = "", time.monotonic(), False
     stream = provider.stream(messages, images=[], max_tokens=max_tokens)
@@ -136,6 +138,8 @@ async def write(provider, messages, max_tokens: int, card: _Card) -> tuple[str, 
             if guard.diverged is not None:
                 break  # the reply started over with other words: keep the first
             if card.draws and time.monotonic() - last >= EVERY_S and (draft := text_tools.clean(reply)):
+                if hold(draft):
+                    continue
                 if (error := await card.show(draft + " …")) is not None:
                     raise NoText(error)
                 last = time.monotonic()
@@ -160,17 +164,23 @@ async def run(s, t, ask: Ask) -> None:
         await s.publish_tasks()
         await s.label("Thinking")
         async with asyncio.timeout(s.cfg.max_seconds):
-            text, what, cut = await _find(s, ask, most(s.cfg))
+            aloud = ask.job == "read"
+            text, what, cut = await _find(s, ask, MAX_ANSWER - 100 if aloud else most(s.cfg))
             b = s.brain(model=NoModel())
             b.task, b.users_own_lines = t.title, True
-            card = _Card(s, b)
-            provider = await s.small_model() or get_provider(s.cfg.provider, s.cfg)
-            name = str(getattr(provider, "name", "") or "the model")[:80]
-            most_tokens = text_tools.reply_tokens(ask, text)
-            answer, stopped_short = await write(provider, text_tools.messages(ask, text), most_tokens, card)
+            card = _Card(s, b, ALOUD if aloud else CARD)
+            if aloud:
+                answer, stopped_short = text, False
+            else:
+                provider = await s.small_model() or get_provider(s.cfg.provider, s.cfg)
+                name = str(getattr(provider, "name", "") or "the model")[:80]
+                most_tokens = text_tools.reply_tokens(ask, text)
+                answer, stopped_short = await write(provider, text_tools.messages(ask, text), most_tokens, card)
             s.last_answer = (time.monotonic(), answer)
             shown = answer
-            if cut and ask.job not in text_tools.EDITS:
+            if cut and aloud:
+                shown += "\n\nThat is the first part."
+            elif cut and ask.job not in text_tools.EDITS:
                 shown += "\n\n(This is about the first part only. The rest is too long for this model.)"
             if not card.draws:
                 await s.emit("say", text=shown)

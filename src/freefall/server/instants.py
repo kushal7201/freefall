@@ -37,6 +37,7 @@ REASONS = {
     "open_invalid_url": "That address does not work. Check it and try again",
     "off_target_app": "Private mode works in one app only",
     "off_target_window": "Another window is in the way. Click the one you mean, then ask again",
+    "background_focus": "That needs the keyboard, and your window has it. Click the app you mean, then ask again",
     "no_target_app": "There is no app to do it in. Click the window you mean, then ask again",
     "no_frame_mapping": "The picture of the screen was too old. Try again",
     "stale_target": "The screen changed first. Try again",
@@ -44,7 +45,17 @@ REASONS = {
     "no acknowledgement": "The app did not answer in time. Try again",
 }
 OWN_SENTENCE = frozenset(
-    {"open_not_found", "open_failed", "no_target_app", "bad_command", "copy_failed", "input", "held"}
+    {
+        "open_not_found",
+        "open_failed",
+        "open_refused",
+        "open_timeout",
+        "no_target_app",
+        "bad_command",
+        "copy_failed",
+        "input",
+        "held",
+    }
 )
 
 

@@ -19,11 +19,11 @@ import time
 from collections.abc import Iterable
 from dataclasses import replace
 
-from .. import ground, instant_words, recipes, sites
+from .. import ground, instant_words, recipes, sites, small_talk, this_pc
 from ..act.keys import parse_combo
 from ..brain import lite
 from ..brain.loop import RunResult
-from ..commands import MAX_TYPE_CHARS, element_dialog, element_name, element_role, quote
+from ..commands import MAX_TYPE_CHARS, element_dialog, element_name, element_role, quote_in_line
 from ..instant import is_browser
 from ..providers.base import ProviderError
 from ..providers.ollama_local import OllamaLocal
@@ -39,6 +39,9 @@ FILLS_S = 3.0  # it shows controls, but not yet the one to write in
 SHOWS_S = 5.5  # anything else a step waits for
 ASKS_S = 1.6  # "Replace the file?" comes up after Save
 LOOKS = 2  # times the page is scrolled to find something
+
+
+UNSURE = "I do not know that well enough. Say “google it” and I look it up."
 
 
 class Stuck(Exception):
@@ -123,11 +126,11 @@ class Doer:
             return self.say(f"open {self._shown(what)}")
         known = sites.site(what)
         try:
-            done = await self.line(f"open {quote(what)}", vouched=self.user and bool(sites.address(what)))
+            done = await self.line(f"open {quote_in_line(what)}", vouched=self.user and bool(sites.address(what)))
         except Stuck:
             if known is None:
                 raise
-            done = await self.line(f"open {quote(known.url)}", vouched=self.user)
+            done = await self.line(f"open {quote_in_line(known.url)}", vouched=self.user)
         self._opened = True
         opened = getattr(done, "opened_app", None)
         self.say(f"Opened {opened if opened and '://' not in what else self._shown(what)}")
@@ -175,7 +178,9 @@ class Doer:
                 found = None
         if found is None:
             raise Stuck(f"I could not find where to type {step.names[0] if names else 'the search'}")
-        await self.line(f"type #{found.n} {quote(step.text)}", table=table, vouched=self._plain(found, step.text))
+        await self.line(
+            f"type #{found.n} {quote_in_line(step.text)}", table=table, vouched=self._plain(found, step.text)
+        )
         self.say(f"Typed “{instant_words.short(step.text)}”")
 
     async def _type(self, step: Step) -> None:
@@ -184,7 +189,7 @@ class Doer:
             return self.say(f"type “{instant_words.short(text)}”")
         if not await self.writes(text):
             for part in _parts(text, self._longest()):
-                await self.line(f"type {quote(part)}")
+                await self.line(f"type {quote_in_line(part)}")
         self.say(f"Typed “{instant_words.short(text)}”")
 
     async def writes(self, text: str) -> bool:
@@ -207,7 +212,7 @@ class Doer:
         for part in _parts(text, self._longest()):
             if place is None:
                 raise Stuck("The place to write went away")
-            await self.line(f"type #{place.n} {quote(part)}", table=table, vouched=self._plain(place, part))
+            await self.line(f"type #{place.n} {quote_in_line(part)}", table=table, vouched=self._plain(place, part))
             if part is not text:
                 table = await self.table()
                 place = self.same(place, table)
@@ -255,7 +260,7 @@ class Doer:
         while (found := ground.find(step.what, table)) is None and time.monotonic() < end:
             table = await self.table(newer=True)
         if found is None and (search := ground.field(table, search=True)) is not None:
-            await self.line(f"type #{search.n} {quote(step.what)}", table=table)
+            await self.line(f"type #{search.n} {quote_in_line(step.what)}", table=table)
             table = await self.table()
             end = time.monotonic() + SHOWS_S
             while (found := _not_field(step.what, table)) is None and time.monotonic() < end:
@@ -277,7 +282,7 @@ class Doer:
             return self.say(f"write a draft of an email {step.what}")
         reply = await self.ask_model(lite.mail(step.what), "writes the email")
         subject, body = lite.mail_parts(reply)
-        await self.line(f"open {quote(_fitting_mail(step.text, subject, body))}")
+        await self.line(f"open {quote_in_line(_fitting_mail(step.text, subject, body))}")
         self.say("The draft is open in your mail app. Read it, then send it yourself")
 
     async def _close(self, step: Step) -> None:
@@ -517,12 +522,17 @@ def _not_field(name: str, table) -> ground.Found | None:
 
 async def _planned(doer: Doer, s, t) -> tuple[Step, ...]:
     """The steps for a request nobody knew: the control it names when there is
-    one, else what the small model writes and can be believed."""
+    one, else what the small model writes and can be believed. () when it
+    tells to do nothing: it gets an answer instead."""
     table = await doer.table() if not doer.dry else s.elements.latest
     if (known := recipes.named(t.title, table)) is not None:
         return (known,)
+    if (said := small_talk.nothing_open(t.title)) is not None:
+        return (Step("look", said),)
     if doer.provider is None:
         raise Stuck("This needs a model. Pick one in Settings > Model")
+    if not lite.acts(t.title):
+        return ()
     app = s.working_app
     asked = lite.planning(t.title, app=app, table=table, earlier=s.history, platform=s.platform)
     text = await doer.ask_model(asked, "plans it", lite.PLAN_TOKENS, stop=("\n\n",))
@@ -543,6 +553,7 @@ async def run(s, t, steps: tuple[Step, ...] | None, *, user: bool = False, decid
 
     doer = Doer(s, t, user=user, decider=decider, provider=provider)
     status, code, problem = "done", "steps", ""
+    words = False  # the request wants words, not steps
     try:
         await s.publish_tasks()
         async with asyncio.timeout(s.cfg.max_seconds):
@@ -550,16 +561,18 @@ async def run(s, t, steps: tuple[Step, ...] | None, *, user: bool = False, decid
             if steps is None:
                 await s.label("Thinking")
                 steps = await _planned(doer, s, t)
+                words = not steps
             for step in steps:
                 await doer.do(step)
             if question := await doer.asks():
                 raise Question(question)
-        done = steps[-1].then if steps and steps[-1].then and not doer.dry else _sentence(doer.did)
-        s.tasks.note(f"Dry run: would {', then '.join(doer.did)}" if doer.dry else done, t.id)
-        s.remember(t, done)
-        last = steps[-1] if steps else None
-        if last is not None and last.do in ("look", "mail") and not doer.dry:
-            await s.emit("say", text=doer.did[-1])
+        if not words:
+            done = steps[-1].then if steps and steps[-1].then and not doer.dry else _sentence(doer.did)
+            s.tasks.note(f"Dry run: would {', then '.join(doer.did)}" if doer.dry else done, t.id)
+            s.remember(t, done)
+            last = steps[-1] if steps else None
+            if last is not None and last.do in ("look", "mail") and not doer.dry:
+                await s.emit("say", text=doer.did[-1])
     except Question as exc:
         s.asked.add(t.id)
         s.tasks.note(str(exc), t.id)
@@ -590,6 +603,8 @@ async def run(s, t, steps: tuple[Step, ...] | None, *, user: bool = False, decid
         s.tasks.note(problem[:300], t.id)
         s.remember(t, f"not finished; {problem}")
         await s.emit("error", code=code, message=problem[:300])
+    elif words:
+        return await answer(s, t, provider)
     await _over(s, t, status, "steps", len(doer.timings))
 
 
@@ -608,13 +623,17 @@ async def answer(s, t, provider) -> None:
             b.task, b.users_own_lines = t.title, True
             card = texts._Card(s, b)
             asked = lite.answering(t.title, s.answers, s.platform, s.working_app)
-            text, cut = await texts.write(provider, asked, lite.ANSWER_TOKENS, card)
-            text = lite.clean(text) + (" …" if cut and not text.endswith((".", "!", "?")) else "")
+            text, cut = await texts.write(
+                provider, asked, lite.ANSWER_TOKENS, card, hold=lambda draft: lite.unsure(draft, t.title)
+            )
+            text = lite.clean(text)
+            if not text or lite.unsure(text, t.title):
+                text, cut = UNSURE, False
+            text += " …" if cut and not text.endswith((".", "!", "?")) else ""
             s.answered(t.title, text)
-            if card.draws:
-                await card.show(text.removesuffix(" …") + ("…" if text.endswith(" …") else ""))
-            else:
-                await s.emit("say", text=text)
+            shown = text.removesuffix(" …") + ("…" if text.endswith(" …") else "")
+            if not card.draws or await card.show(shown) is not None:
+                await s.emit("say", text=shown)
         s.remember(t, text)
         s.tasks.note(instant_words.short(text, 200), t.id)
     except TimeoutError:
@@ -633,12 +652,30 @@ async def answer(s, t, provider) -> None:
     await _over(s, t, status, "question")
 
 
-async def said(s, t, text: str) -> None:
-    """Show a result that took no model."""
+async def fact(s, t, ask: tuple[str, str]) -> None:
+    """Tell a fact about this computer (this_pc.py)."""
+    await s.publish_tasks()
+    await s.label("Looking")
+    try:
+        async with asyncio.timeout(s.cfg.max_seconds):
+            text = await asyncio.to_thread(this_pc.tell, ask)
+    except asyncio.CancelledError:
+        await s._cancelled_job(t)
+        raise
+    except Exception as exc:
+        text = f"This computer did not say: {error_text(exc)}"[:300]
+    await said(s, t, text, "told from this computer")
+
+
+async def said(s, t, text: str, remembered: str = "") -> None:
+    """Show a result that took no model. `remembered`: what the planner may
+    hear of it later, in place of the text. The titles of open windows are for
+    the user, and a planner can be a hosted one."""
     await s.publish_tasks()
     await s.emit("say", text=text)
-    s.answered(t.title, text)
-    s.remember(t, text)
+    if not remembered:
+        s.answered(t.title, text)
+    s.remember(t, remembered or text)
     s.tasks.note(text[:200], t.id)
     await _over(s, t, "done", "sum")
 

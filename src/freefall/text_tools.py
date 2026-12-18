@@ -39,7 +39,7 @@ EDITS = frozenset({"fix", "shorten", "lengthen", "translate", "rewrite"})
 class Ask:
     """What to do with which text."""
 
-    # summarize | points | explain | fix | shorten | lengthen | translate | rewrite | reply | answer | describe
+    # summarize | points | explain | fix | shorten | lengthen | translate | rewrite | reply | answer | describe | read
     job: str
     how: str = ""  # translate: the language; rewrite: the way; reply: what to say; answer: the question
     # selection: only what is selected; document: the page or document;
@@ -159,6 +159,12 @@ _DESCRIBE = re.compile(
     r"|what(?:'?s| is) (?:this|open)(?: (?:app|window|program))?|(?:what|which) (?:app|window|program) is this|where am i",
     re.I,
 )
+# Read aloud, without a model.
+_READ = re.compile(
+    rf"read (?:out |aloud |me )?(?P<thing>{_THING}|(?:your |the )(?:last )?answer|(?:that|it) again)(?: (?:aloud|out(?: loud)?|loud(?:ly)?|to me|for me|out to me|again))*"
+    rf"|read (?:aloud|out loud|to me)|(?:say|speak) (?P<thing2>{_THING}|(?:your |the )(?:last )?answer) (?:aloud|out loud|loud)",
+    re.I,
+)
 # A question whose answer is in the text, not on a button.
 _QUESTION = re.compile(
     r"(?:(?:what|who|when|where|why|which|how (?:many|much|long|old|far))\b|(?:does|do|is|are|did|was|were|will)\s)"
@@ -193,6 +199,9 @@ def match(text: str, language: str = "") -> Ask | None:
         return None
     if _DESCRIBE.fullmatch(s):
         return Ask("describe")
+    if m := _READ.fullmatch(s):
+        thing = (m["thing"] or m["thing2"] or "").lower()
+        return Ask("read", where=_where(thing), it=thing in ("", "it", "that") or "answer" in thing or "again" in thing)
     for job, pattern in _MATCHERS:
         m = pattern.match(s)
         if m is None:
@@ -371,6 +380,7 @@ _DONE = {
     "reply": "Wrote a reply",
     "answer": "Answered from the {what}",
     "describe": "Said what is on the {what}",
+    "read": "Read the {what} aloud",
 }
 
 

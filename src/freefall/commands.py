@@ -143,6 +143,13 @@ def quote(text: str) -> str:
     return f'"{s}"'
 
 
+def quote_in_line(text: str) -> str:
+    """`quote` for a text of any kind in a line that is parsed again. A curly
+    quote counts as a straight one there (`_clean`), so it would end the text:
+    it is written as a straight one that does not."""
+    return quote(re.sub("[“”„]", '"', text))
+
+
 NAME_KEYS = ("title", "label", "placeholder", "help", "id")
 
 

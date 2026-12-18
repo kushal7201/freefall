@@ -13,8 +13,12 @@ asked only for what it is good at, in a few words each time:
 - `answering`  a question: the answer,
 - `writing`    a text to be typed into an app, and `mail`, a draft.
 
-Everything else it never sees: instant commands, jobs with known steps and
-sums are done without it (phrases.py, recipes.py, sums.py).
+A plan is asked for only when the request tells to do something (`acts`): a
+small model makes steps of "good morning", too. A remark gets a reply.
+
+Everything else it never sees: instant commands, jobs with known steps, sums,
+days, small talk and what it cannot know (phrases.py, recipes.py, sums.py,
+days.py, small_talk.py, lookup.py, this_pc.py).
 
 All of it begins with the same words, `preamble`, so the model server reads
 them once and keeps them. Only the last message is new.
@@ -24,11 +28,13 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
+from itertools import takewhile
 
 from .. import ground, phrases
 from ..commands import element_name, element_role
 from ..platforms import resolve_platform
 from ..recipes import Step
+from ..spoken import wording
 from ..types import Message
 
 MOST_STEPS = 10
@@ -156,6 +162,7 @@ def planning(
     return _ask("\n".join(lines), platform)
 
 
+_RECIPE = re.compile(r"^(?:an?\s+|the\s+)?(?:(?:\w+\s+)?recipes?\s+(?:for|of)\s+(.+)|([\w' -]{3,40}?)\s+recipe)$", re.I)
 # The answer depends on the app one is in: "how do I freeze the top row here?"
 _IN_APP = re.compile(r"\b(?:here|this app|this program|in this)\b|^how (?:do|can|would|should) (?:i|you|we)\b", re.I)
 
@@ -169,7 +176,16 @@ def answering(
     if earlier and (len(question.split()) <= 6 or _REFERS.search(question)):
         asked, said = earlier[-1][0], earlier[-1][1]
         out += [Message("user", f"Question: {_line(asked, 200)}"), Message("assistant", _line(said, 400))]
-    asked = f"Question: {question.strip()[:TASK_CHARS]}"
+    s = question.strip()[:TASK_CHARS]
+    if is_question(s):
+        asked = f"Question: {s}"
+    elif m := _RECIPE.match(wording(s).strip(" .!?")):
+        asked = f"Write: a simple recipe for {m[1] or m[2]}: the ingredients, then the steps"
+    elif talks(s):
+        # As a question of its own it is taken for something to do.
+        asked = f'Question: I say to you: "{_line(s, TASK_CHARS)}". What do you say back?'
+    else:
+        asked = f"Question: Tell me: {s}"
     if app and _IN_APP.search(question):
         asked += f"\nIn front: {_line(app, 50)}"
     return [*out, Message("user", asked)]
@@ -250,6 +266,43 @@ def is_question(task: str) -> bool:
     return s.endswith("?") and not _DOES.match(s)
 
 
+# Something to do starts with one of these, or has one of `_DOES` in it.
+_ACTS = re.compile(
+    r"^(?:open|close|quit|exit|click|double[- ]?click|right[- ]?click|press|tap|hit|push|type|write|enter|scroll|play|pause|stop|start|launch"
+    r"|run|save|go|show|find|search|look|google|turn|switch|toggle|set|change|make|create|new|add|delete|remove|erase|rename|move|copy|cut"
+    r"|paste|undo|redo|select|deselect|highlight|mark|download|upload|install|uninstall|update|upgrade|send|reply|respond|forward|tell"
+    r"|message|text|e-?mail|mail|call|dial|book|order|buy|pay|reserve|print|scan|share|post|publish|check|uncheck|tick|untick|clear|empty"
+    r"|clean|fill|put|take|get|fetch|bring|pick|choose|drag|drop|resize|zoom|rotate|crop|connect|disconnect|pair|join|leave|record|capture"
+    r"|insert|format|bold|underline|center|align|sort|filter|merge|split|combine|export|import|extract|compress|unzip|zip|sign|log|lock"
+    r"|unlock|mute|unmute|enable|disable|activate|deactivate|allow|block|unblock|follow|unfollow|like|unlike|subscribe|unsubscribe|pin"
+    r"|unpin|archive|star|flag|snooze|schedule|remind|view|browse|visit|navigate|expand|collapse|refresh|reload|restart|reboot|reset"
+    r"|resume|skip|sync|restore|minimi[sz]e|maximi[sz]e|hide|unhide|snap|swap|replace|edit|draw|paint|use|try|accept|reject|decline"
+    r"|approve|submit|apply|finish|complete|attach|eject|increase|decrease|raise|lower|reduce|dim|brighten|adjust|configure|manage"
+    r"|organi[sz]e|group|ungroup|tag)\b",
+    re.I,
+)
+# Told, not asked: "I am bored", "my name is Anna", "it is my birthday".
+_TALKS = re.compile(
+    r"^(?:i|i'm|i've|i'd|i'll|im|ive|we|we're|we've|you|you're|he|she|they|it|it's|its|that|that's|this|there|there's|my|our|your|his|her|their"
+    r"|today|everyone|nobody|everything|nothing|life|let's|lets)\b",
+    re.I,
+)
+
+
+def talks(task: str) -> bool:
+    """Something told, to be answered as a person would."""
+    return bool(_TALKS.match(wording(task)))
+
+
+def acts(task: str) -> bool:
+    """The request tells to do something. Only then may a plan of a small
+    model run: it turns "good morning" into "open Display settings", too."""
+    s = wording(task).strip(" .!?")
+    if not s or talks(s):
+        return False
+    return bool(_ACTS.match(s) or _DOES.search(s))
+
+
 # ----------------------------------------------------- reading what it wrote
 
 _LEAD = re.compile(r"^\s*(?:[-*•>]+\s+|(?:step\s*)?\d+\s*[.):]\s*|(?:steps?|answer|output|reply)\s*:\s*)+", re.I)
@@ -278,9 +331,23 @@ _SOMEWHERE = re.compile(
 )
 
 
+# The forms of the prompt, written out instead of filled in.
+_FORM = re.compile(r"^(?:open|click|type|press|search|ask)\s+(?:NAME|TEXT|KEY|QUESTION)\b")
+
+
 def ended(line: str) -> bool:
     """The steps are over: what follows is talk."""
     return bool(_STOPS.match(line))
+
+
+def unsure(text: str, question: str) -> bool:
+    """An answer that is a line of a plan ("search recipe for pancakes"): the
+    model has nothing to say. How something is done is told in such lines."""
+    if re.match(r"^\W*(?:how|where|what (?:keys?|shortcut|do i (?:press|click)))\b", question, re.I):
+        return False
+    lines = [line.strip() for line in text.strip().splitlines() if line.strip()]
+    plan = [bool(_FORM.match(line) or re.match(r"(?:open|click|type|press|search|ask)\s+\S", line)) for line in lines]
+    return bool(lines) and len(lines) <= 4 and all(plan) and all(len(line) <= 80 for line in lines)
 
 
 def _bare(text: str) -> tuple[str, str]:
@@ -294,7 +361,7 @@ def _bare(text: str) -> tuple[str, str]:
 def steps(line: str) -> list[Step]:
     """The steps one line of a plan stands for; [] when it is none."""
     s = _NOTE.sub("", _LEAD.sub("", line.strip().strip("`")).strip()).strip()
-    if not s or _STOPS.match(s):
+    if not s or _STOPS.match(s) or _FORM.match(s):
         return []
     m = _VERB.match(s)
     if not m:
@@ -422,5 +489,7 @@ def clean(text: str) -> str:
     s = re.sub(r"\n+(?:let me know|feel free|i hope (?:this|that|you))\b[^\n]*$", "", s, flags=re.I).strip()
     if len(s) > 1 and s[0] == s[-1] and s[0] in "\"'" and s[0] not in s[1:-1]:
         s = s[1:-1]
+    # A form of the prompt, and what came after it, is no part of a text.
+    s = "\n".join(takewhile(lambda line: not _FORM.match(line.strip()), s.splitlines()))
     # Two spaces at the end of a line are Markdown for a line break.
     return re.sub(r"[ \t]+$", "", s, flags=re.M).strip()

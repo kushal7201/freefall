@@ -447,3 +447,111 @@ def test_a_message_that_comes_up_instead_is_told(monkeypatch):
             assert a.says == ['Notepad asks: “Cannot find "colour"” Say “OK”.']
 
     run(go())
+
+
+def test_small_talk_never_does_anything(monkeypatch):
+    async def go():
+        async with pc(monkeypatch, config=SMALL) as app:
+            calls = small(monkeypatch, "open Display settings\nclick Night light")
+            for said, word in (
+                ("hello", "What can I do for you?"),
+                ("what can you do?", "Try one of these"),
+                ("thanks", "welcome"),
+            ):
+                a = await app.ask(said)
+                assert (a.state, a.lines, calls) == ("done", [], []), said
+                assert word in a.says[0]
+
+    run(go())
+
+
+def test_a_remark_gets_a_reply_and_no_plan(monkeypatch):
+    async def go():
+        async with pc(monkeypatch, config=SMALL) as app:
+            seen = []
+            small(monkeypatch, "How about a walk?", seen=seen)
+            a = await app.ask("I am bored")
+            assert a.lines == ['answer "How about a walk?" @text'] and a.state == "done"
+            assert seen[0][-1] == 'Question: I say to you: "I am bored". What do you say back?'
+
+    run(go())
+
+
+def test_something_named_without_a_verb_is_answered(monkeypatch):
+    async def go():
+        async with pc(monkeypatch, config=SMALL) as app:
+            seen = []
+            small(monkeypatch, "Paris", seen=seen)
+            a = await app.ask("capital of France")
+            assert a.lines == ['answer "Paris" @text'] and a.state == "done"
+            assert seen[0][-1] == "Question: Tell me: capital of France"
+
+    run(go())
+
+
+def test_yes_with_nothing_open_says_so(monkeypatch):
+    async def go():
+        async with pc(monkeypatch, config=SMALL) as app:
+            calls = small(monkeypatch, "press enter")
+            a = await app.ask("yes")
+            assert (a.state, a.lines, calls) == ("done", [], [])
+            assert a.says == ["All right. What shall I do? Nothing is waiting for an answer."]
+
+    run(go())
+
+
+def test_an_answer_that_is_a_plan_becomes_an_offer_to_look_it_up(monkeypatch):
+    async def go():
+        async with pc(monkeypatch, config=SMALL) as app:
+            small(monkeypatch, "search best camera phone")
+            a = await app.ask("best camera phone")
+            assert a.lines == [r'answer "I do not know that well enough. Say \"google it\" and I look it up." @text']
+            b = await app.ask("google it")
+            assert b.lines == ['open "https://www.google.com/search?q=best+camera+phone"']
+
+    run(go())
+
+
+def test_what_changes_daily_is_looked_up_not_made_up(monkeypatch):
+    async def go():
+        async with pc(monkeypatch, config=SMALL) as app:
+            calls = small(monkeypatch, "India won by 7 wickets.")
+            a = await app.ask("who won the match yesterday?")
+            assert a.lines == ['open "https://www.google.com/search?q=who+won+the+match+yesterday"']
+            assert a.note == "Searched the web for “who won the match yesterday”" and calls == []
+
+    run(go())
+
+
+def test_a_fact_about_this_computer_is_read_from_it(monkeypatch):
+    async def go():
+        async with pc(monkeypatch, config=SMALL) as app:
+            calls = small(monkeypatch, "You have 500 GB.")
+            monkeypatch.setattr("freefall.this_pc.tell", lambda ask: f"told {ask[0]}")
+            monkeypatch.setattr(type(app.s), "same_computer", True)
+            app.s.memory = True
+            a = await app.ask("how much disk space do I have?")
+            assert (a.says, a.lines, a.state, calls) == (["told disk"], [], "done", [])
+            # A planner, which can be a hosted one, hears that it was told, not what.
+            assert app.s.history[-1][1] == "told from this computer" and app.s.answers == []
+            # Not for a client on another computer: this one's disk is not theirs.
+            monkeypatch.setattr(type(app.s), "same_computer", False)
+            b = await app.ask("how much disk space do I have?")
+            assert b.lines == ['answer "You have 500 GB." @text']
+
+    run(go())
+
+
+def test_reading_aloud_takes_no_model_and_marks_the_card(monkeypatch):
+    async def go():
+        async with pc(monkeypatch, config=SMALL) as app:
+            calls = small(monkeypatch, "never asked")
+            app.text["selection"] = "Milk, eggs and bread."
+            a = await app.ask("read this to me")
+            assert a.lines == ['answer "Milk, eggs and bread." @aloud'] and calls == []
+            assert a.note == "Read the selected text aloud"
+            app.text["selection"] = None
+            b = await app.ask("read this page aloud")
+            assert b.state == "stopped" and b.errors[0][1].startswith("There is no text to read")
+
+    run(go())

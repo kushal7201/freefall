@@ -142,3 +142,13 @@ def test_system_lines_act_and_guide_never_sees_them():
     from freefall.commands import GUIDE_VERBS, MUTATING
 
     assert "system" in MUTATING and "system" not in GUIDE_VERBS
+
+
+def test_a_quoted_text_comes_back_whole_whatever_quotes_are_in_it():
+    from freefall.commands import quote_in_line
+
+    for text in ('He said "hi"', "Say “google it” and wait", "„Hallo“, ‘x’", 'a\\b\n"c"\td', "“"):
+        parsed = parse_line(f"type {quote_in_line(text)}")
+        assert parsed.verb == "type", text
+        straight = text.translate(str.maketrans("“”„‘’", '"""\'\''))
+        assert parsed.args["text"] == straight

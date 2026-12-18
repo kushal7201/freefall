@@ -75,7 +75,7 @@ def test_the_planner_hears_of_the_app_and_follows_it(monkeypatch):
 
     async def go():
         async with pc(monkeypatch, config=MODEL) as app:
-            a = await app.ask("put hello in a new note")
+            a = await app.ask("jot hello down somewhere")
             assert a.lines == ['open "Notepad"', 'type #1 "hello"', 'done "wrote it"'] and a.state == "done"
 
     run(go())

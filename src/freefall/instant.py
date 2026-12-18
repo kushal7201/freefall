@@ -38,7 +38,7 @@ from dataclasses import dataclass
 
 from .act.keys import parse_combo
 from .platforms import resolve_platform
-from .commands import MAX_TYPE_CHARS, quote
+from .commands import MAX_TYPE_CHARS, quote_in_line
 from .commands import MAX_OPEN_CHARS as MAX_LINK_CHARS
 from .open_links import instant_link, link_error
 
@@ -409,13 +409,13 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
     if k == "sorry":
         raise InstantError(intent.text)
     if k == "type":
-        return ["type " + quote(intent.text)]
+        return ["type " + quote_in_line(intent.text)]
     if k == "open":
         if error := link_error(intent.text):
             raise InstantError(error)
         if len(intent.text) > MAX_LINK_CHARS:
             raise InstantError(f"open address exceeds {MAX_LINK_CHARS} characters")
-        return ["open " + quote(intent.text)]
+        return ["open " + quote_in_line(intent.text)]
     if k == "click":
         if pointer is None:
             raise InstantError(

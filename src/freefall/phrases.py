@@ -674,6 +674,24 @@ def _search(s: str, here: Here) -> Intent | None:
     return None
 
 
+_LOOKS_IT_UP = re.compile(
+    r"(?:(?:google|search|search for|look up|check|find) (?:it|that|this)(?: up)?|look (?:it|that|this) up|(?:search|check|ask|try) (?:on )?(?:the )?"
+    r"(?:web|internet|google)(?: for (?:it|that|this))?)(?: (?:on|in|with) (?:the )?(?:web|internet|google|net)| online)?"
+)
+
+
+def looks_it_up(text: str) -> bool:
+    """ "Google it", "look that up": the question before, on the web."""
+    return bool(_LOOKS_IT_UP.fullmatch(tight(text)))
+
+
+def look_up(what: str) -> Intent | None:
+    """A web search for `what`, as it is."""
+    what = " ".join(what.split()).strip(" .!")
+    url = sites.fill(sites.site("google").search, q=what[:MAX_QUERY]) if what else None
+    return Intent("open", text=url, said=f"search the web for “{what[:60]}”") if url else None
+
+
 def _here_search(here: Here) -> sites.Site | None:
     """Where a bare "search for X" looks: the site just opened, else the web;
     None in an app that has a search of its own."""

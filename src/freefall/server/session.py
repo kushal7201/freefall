@@ -12,11 +12,12 @@ import uuid
 from collections import deque
 from contextlib import AsyncExitStack, contextmanager, suppress
 from dataclasses import asdict, replace
+from datetime import date
 from io import BytesIO
 
 from PIL import Image
 
-from .. import dictation, draw, instant, phrases, recipes, sums, text_tools
+from .. import days, dictation, draw, instant, lookup, luck, phrases, recipes, small_talk, sums, text_tools, this_pc
 from ..app_notes import AppNotes
 from ..audio import local_speech
 from ..audio.local_speech import LocalSpeechError, is_local
@@ -31,7 +32,7 @@ from ..config import split_spec
 from ..platforms import PLATFORMS, resolve_platform, says  # `platform` in session.create (platforms.py)
 from ..capture.ring import FrameRing
 from ..clock import SessionClock
-from ..commands import MAX_TYPE_CHARS, quote
+from ..commands import MAX_TYPE_CHARS, quote_in_line
 from ..decide import Question, get_decider
 from ..providers import get_provider, ollama_local
 from ..redact import error_text, redact
@@ -1240,6 +1241,10 @@ class Session:
                 return self.start_said(text, said, mode)
             if jobs and not _AGAIN.match(text.strip()):
                 self._asked_last = (time.monotonic(), text)
+            # "Google it": what was asked before.
+            if jobs and self.answers and phrases.looks_it_up(text):
+                if (look := phrases.look_up(self.answers[-1][0])) is not None:
+                    return self.start_instant(text, (look,), mode, decider, user=user)
             if jobs and (job := self.known_job(text, first=True)) is not None:
                 return await self.start_steps(text, job, mode, decider)
             steps = phrases.match(
@@ -1264,8 +1269,10 @@ class Session:
                 # small one shows where that is done.
                 if not recipes.shows(job) or await self.small_model() is not None:
                     return await self.start_steps(text, job, mode, decider)
-            if user and self.instant_can and (result := sums.answer(text)) is not None:
+            if user and self.instant_can and (result := self.worked_out(text)) is not None:
                 return self.start_said(text, result, mode)
+            if user and self.same_computer and (fact := this_pc.match(text)) is not None:
+                return self._start_own(text, mode, lambda t: steps_run.fact(self, t, fact), {"fact": fact[0]})
             # "Summarize this page": read and answered, nothing to click. Only
             # for the user: an MCP client gets no text of the user's apps.
             if user and self.has_text and not scripted(self.cfg.provider):
@@ -1276,8 +1283,15 @@ class Session:
                     return self.start_text(text, ask, mode)
             if user and (small := await self.small_model()) is not None:
                 # It cannot follow the planner's prompt and sees no picture:
-                # it is asked in its own way (brain/lite.py).
-                if (mode or self.mode) == "guide" or lite.is_question(text):
+                # it is asked in its own way (brain/lite.py). What it would
+                # make up is told or looked up instead.
+                hour = time.localtime().tm_hour
+                if (result := small_talk.reply(text, hour=hour, model=small.model)) is not None:
+                    return self.start_said(text, result, mode)
+                guide = (mode or self.mode) == "guide"
+                if not guide and (what := lookup.query(text)) and (look := phrases.look_up(what)) is not None:
+                    return self.start_instant(text, (look,), mode, decider, user=user)
+                if guide or lite.is_question(text) or lite.talks(text):
                     return self.start_question(text, small, mode)
                 return await self.start_steps(text, None, mode, decider)
         self.require_key(provider or self.cfg.provider)
@@ -1509,7 +1523,8 @@ class Session:
     def start_text(self, text, ask, mode=None):
         """Answer a request about the text in front of the user as a task of
         its own (server/texts.py)."""
-        self.require_key(self.cfg.provider)
+        if ask.job != "read":  # that takes no model
+            self.require_key(self.cfg.provider)
         return self._start_own(text, mode, lambda t: texts.run(self, t, ask), {"text": ask.job})
 
     def _start_own(self, text, mode, work, about):
@@ -1525,6 +1540,21 @@ class Session:
         self.current = t.id
         self.job = asyncio.create_task(work(t))
         return self.describe(t)
+
+    def worked_out(self, text):
+        """A result that takes no model and no look at anything: a sum, a
+        date, the toss of a coin."""
+        return sums.answer(text) or days.answer(text, date.today()) or luck.answer(text)
+
+    @property
+    def same_computer(self):
+        """The client runs on this brain's own computer."""
+        at = getattr(self.ws, "remote_address", None)
+        return (
+            bool(at)
+            and str(at[0]) in ("127.0.0.1", "::1")
+            and resolve_platform(self.platform) == resolve_platform(None)
+        )
 
     @property
     def does_jobs(self):
@@ -1914,7 +1944,7 @@ class Session:
             result = []
             try:
                 await self.fresh()
-                result = await self.brain().raw(["type " + quote(text)])
+                result = await self.brain().raw(["type " + quote_in_line(text)])
                 return result
             except AgentActing as exc:
                 # Say why first; the insert error below still closes the app's note.
