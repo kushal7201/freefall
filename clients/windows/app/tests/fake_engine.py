@@ -304,7 +304,7 @@ class Engine:
             for i, s in enumerate(["Looked at the window", "Clicked the search field", "Typed the words", "Pressed Search"], 1):
                 self.step(i, s, "active")
                 self.say("activity", state="working", text="")
-                if self.stop.wait(0.15):
+                if self.stop.wait(0.5):  # long enough to be seen on a slow PC
                     self.step(i, s, "failed", 10)
                     finish(False, "You stopped it.")
                     return
