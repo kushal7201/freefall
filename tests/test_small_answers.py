@@ -324,6 +324,8 @@ def test_a_list_grows_and_shrinks_and_can_be_fetched_back(tmp_path):
     assert did("what's on my shopping list?", tmp_path) == "Shopping list:\n\n- milk\n- eggs\n- bread\n- rice"
     assert did("take the eggs off my shopping list", tmp_path) == "Took “eggs” off your shopping list. 3 left."
     assert did("remove cheese from my shopping list", tmp_path) == "“cheese” is not on your shopping list."
+    assert did("add tea to my shopping list", tmp_path).endswith("4 things on it.")
+    assert did("remove the last item from my shopping list", tmp_path) == "Took “tea” off your shopping list."
     assert did("clear my shopping list", tmp_path).startswith("Cleared your shopping list.")
     assert did("show my shopping list", tmp_path) == "Your shopping list is empty."
     assert (tmp_path / "Shopping list (cleared).txt").read_text(encoding="utf-8-sig").split() == [
@@ -354,7 +356,7 @@ def test_a_file_that_cannot_be_used_is_told(tmp_path):
     "asked",
     ["make a note about my trip", "take a note for Sam", "write a list of animals", "add this song to my playlist", "add this to my list"]
     + ["show my contact list", "notes app", "list the files", "read the list", "make a shopping list", "add Sam to the mailing list"]
-    + ["note", "new note", "write hello in notepad", "add a table to the document", "remember that I use Edge", ""],
+    + ["note that down", "write down the steps to bake a cake", "clear the list", "add sugar to the list", "my name is Anna", "note", "new note", "write hello in notepad", "add a table to the document", "remember that I use Edge", ""],
 )  # fmt: skip
 def test_what_is_no_note_and_no_list_of_ours(asked):
     assert notes.match(asked) is None
@@ -380,6 +382,8 @@ def test_what_is_mine_is_told_only_when_it_is_known():
     assert small_talk.of_mine("who is my sister", memory) == "You told me: my sister is Priya."
     unknown = "You have not told me. Say “remember that my blood group is …”, and I know it from then on."
     assert small_talk.of_mine("what is my blood group", memory) == unknown
+    assert "keep none" in small_talk.of_mine("what is my wifi password", memory)
+    assert "when it is open" in small_talk.of_mine("what is my next meeting", memory)
     for other in (
         "what is the capital of Peru",
         "why is my wifi slow",
@@ -393,5 +397,14 @@ def test_what_is_mine_is_told_only_when_it_is_known():
 def test_what_is_a_fact_to_remember():
     assert small_talk.remembers("remember that I am vegetarian.") == "I am vegetarian"
     assert small_talk.remembers("my name is Anna") == "my name is Anna"
-    for other in ("remember to buy milk", "remember", "call me back", "call me at five", "do you remember me"):
+    assert small_talk.remembers("call me Dr. Rao") == "call me Dr. Rao"
+    others = (
+        "remember to buy milk",
+        "remember",
+        "call me back",
+        "call me at five",
+        "do you remember me",
+        "call me a cab",
+    )
+    for other in (*others, "call me tomorrow", "my name is on the list", "remember me", "remember this page"):
         assert small_talk.remembers(other) is None, other

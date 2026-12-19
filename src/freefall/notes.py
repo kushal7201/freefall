@@ -55,7 +55,11 @@ _TIMED = re.compile(
     re.I,
 )
 # "make a note about my trip" asks for a text, "take a note for Sam" for a letter.
-_NO_NOTE = re.compile(r"^(?:about|for|on|in|to|of|from|with|here|it|this|that)\b(?!\s*[:,])", re.I)
+_NO_NOTE = re.compile(
+    r"^(?:(?:about|for|on|in|to|of|from|with|here|it|this|that|down)\b(?!\s*[:,])|(?:the\s+|some\s+|an?\s+|\w+\s+)?(?:steps|ways|list|reasons|recipe|names|ideas|summary)\b"
+    r"|(?:how|what|why)\b)",
+    re.I,
+)
 _ADD = re.compile(
     rf"^(?:add|put|write|include)\s+(?P<items>.+?)\s+(?:to|on|onto|in|into)\s+{_MY}\s+{_LIST.format('list')}$"
     rf"|^(?:add|put)\s+(?:to|on)\s+{_MY}\s+{_LIST.format('list2')}\s*[:,]?\s+(?P<items2>.+)$"
@@ -117,6 +121,9 @@ def match(text: str) -> Ask | None:
         return Ask("add", "To-do list", (m["what"].strip()[:MAX_TEXT],))
     if _LAST.match(s):
         return Ask("last", NOTES)
+    # "Clear the list" can mean one on the screen.
+    if re.search(r"\bthe\s+list\b", s, re.I):
+        return None
     if (m := _ADD.match(s)) and (name := _name(m["list"] or m["list2"] or m["list3"])):
         if m["items3"] and not m["list3"]:
             return None  # "list: ..." names none of them
@@ -127,12 +134,14 @@ def match(text: str) -> Ask | None:
             else None
         )
     if (m := _DROP.match(s)) and (name := _name(m["list"])):
+        if re.match(r"^(?:the\s+)?last(?:\s+(?:item|one|thing|entry|line))?$", m["items"], re.I):
+            return Ask("last", name)
         items = _split(re.sub(r"^(?:the|my)\s+", "", m["items"], flags=re.I))
         return Ask("drop", name, items) if items else None
     if m := _CLEAR.match(s):
         name = NOTES if m["notes"] else _name(m["list"])
         return Ask("clear", name) if name else None
-    if (m := _SHOW.match(s)) and not re.search(r"\bthe\s+list\b", s, re.I):
+    if m := _SHOW.match(s):
         if not (m["list"] or m["list2"]) and not re.search(r"\blist$", s, re.I):
             return Ask("show", NOTES)
         name = _name(m["list"] or m["list2"])
@@ -247,7 +256,8 @@ def do(ask: Ask, where: Path | None = None, now: float | None = None) -> str:
             return f"{title}:\n\n" + "\n".join(f"- {line}" for line in shown) + more
         if ask.do == "last":
             _write(file, lines[:-1])
-            return f"Deleted the last note: “{_STAMP.sub('', lines[-1])[:120]}”."
+            gone = _STAMP.sub("", lines[-1])[:120]
+            return f"Deleted the last note: “{gone}”." if ask.what == NOTES else f"Took “{gone}” off {mine}."
         if ask.do == "clear":
             kept = file.with_name(f"{file.stem} (cleared).txt")
             _write(kept, lines)

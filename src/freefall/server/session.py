@@ -863,7 +863,10 @@ class Session:
                     await self.make_way(d["text"])
                     # Typed by the user, unless it is a History replay: a replayed
                     # title may be model text, so it never becomes a user task.
-                    await self.start(d["text"], user=not replay, preview=replay)
+                    if replay:
+                        await self.start(d["text"], preview=True)
+                    else:
+                        await self.start(d["text"], user=True)
             case "client.state":
                 held = d.get("held", [])
                 if not isinstance(held, list) or not all(isinstance(k, str) for k in held):

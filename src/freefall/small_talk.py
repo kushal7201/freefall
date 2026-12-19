@@ -200,10 +200,17 @@ def nothing_open(text: str) -> str | None:
 
 # ------------------------------------------------- what the user told of themself
 
+# "call me a cab" and "call me tomorrow" name nobody, nor does "my name is on the list".
+_CALLED = (
+    r"(?!(?:an?|the|on|in|at|if|when|by|back|later|now|not|soon|today|tonight|tomorrow|maybe|please|again|asap|up|out)\b)"
+    r"[^\W\d][\w'.-]*(?:\s+[^\W\d][\w'.-]*){0,3}"
+)
 _REMEMBER = re.compile(
-    r"^(?:please\s+)?(?:remember(?:\s+that|:)?\s+(?!to\b)(?P<fact>.+)|(?P<name>my\s+name\s+is\s+.+|call\s+me\s+(?!back|later|when|if|at|in)\S.*))$",
+    rf"^(?:remember(?:\s+that|:)?\s+(?!to\b)(?P<fact>.+)|(?P<name>(?:my\s+name\s+is|call\s+me|i\s+am\s+called|i'm\s+called)\s+{_CALLED}))$",
     re.I,
 )
+# "Remember this page": something on the screen, not a fact.
+_POINTS = re.compile(r"^(?:me|you|it|this|that|these|those|him|her|them)\b(?!\s*:)(?:\s+\w+)?$", re.I)
 _WHO_AM_I = re.compile(r"^(?:what(?:'?s| is) my name|who am i|do you know (?:my name|who i am))$")
 _ABOUT_ME = re.compile(
     r"^(?:what do you (?:know|remember) (?:about|of) me|do you (?:know|remember) me|what (?:have i told you|did i tell you)(?: about me)?"
@@ -218,7 +225,9 @@ FORGET = "Settings > Privacy > Memory shows everything I remember. “Clear” t
 def remembers(text: str) -> str | None:
     """The fact in "remember that I am vegetarian", "my name is Anna"."""
     m = _REMEMBER.match(wording(text).strip(" .!")) if isinstance(text, str) and len(text) <= 300 else None
-    return " ".join((m["fact"] or m["name"]).split()) if m else None
+    if not m or _POINTS.match(m["fact"] or ""):
+        return None
+    return " ".join((m["fact"] or m["name"]).split())
 
 
 def told(memory: str) -> list[str]:
@@ -252,15 +261,25 @@ _MINE = re.compile(
 )
 
 
+_ON_SCREEN = re.compile(
+    r"\b(?:tabs?|windows?|e ?mails?|mails?|messages?|notifications?|calendar|meetings?|appointments?|schedule|orders?|mouse|pointer|cursor"
+    r"|balance|score|files?|photos?|location)\b"
+)
+
+
 def of_mine(text: str, memory: str) -> str | None:
     """ "What is my favourite food?": only what the user told. A model makes
     one up. None when the question is about something else."""
     m = _MINE.match(_key(wording(text))) if isinstance(text, str) and len(text) <= 120 else None
     if not m:
         return None
+    if re.search(r"\b(?:password|passcode|pin|cvv)s?\b", m["what"]):
+        return "I do not know your passwords, and I keep none."
     plain = lambda t: {w.replace("favorite", "favourite").rstrip("s") for w in _key(t).split()}  # noqa: E731
     what = plain(m["what"])
     for fact in told(memory):
         if what <= plain(fact):
             return f"You told me: {fact[0].lower() if not fact.startswith('I ') else fact[0]}{fact[1:]}."
+    if _ON_SCREEN.search(m["what"]):
+        return "I can only see it when it is open. Open it, then ask “what is on my screen?”."
     return f"You have not told me. Say “remember that my {m['what']} is …”, and I know it from then on."
