@@ -17,6 +17,7 @@ use serde_json::Value;
 
 use freefall_client_core::app::ear::{Ear, Talk};
 use freefall_client_core::app::engine::{Engine, Host, Input};
+use freefall_client_core::app::pick::Memory;
 use freefall_client_core::app::services::Services;
 use freefall_client_core::audio::{Microphone, Player};
 use freefall_client_core::backend::{AppRef, Backends, Desktop, Extras};
@@ -231,6 +232,10 @@ impl Host for WinHost {
                 desktop: Some(Box::new(WinDesktop::new(self.own.clone()))),
             },
         })
+    }
+
+    fn memory(&self) -> Option<Memory> {
+        crate::services::machine::memory().map(|(total, free)| Memory { total, free })
     }
 
     fn find_app(&mut self, exe: &str) -> Option<AppRef> {

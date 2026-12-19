@@ -6,9 +6,14 @@ nothing sent anywhere.
                 stops here)  at most one waiting)            to Freefall?)  gate, confirmations, memory)
 
 A request said to Freefall starts like a held or typed one. "Freefall" alone is
-answered with "Yes?". For FOLLOW_UP_S after an answer the name is not needed.
+answered with "Yes?". The name is not needed for FIRST_S after hands-free was
+switched on, when nobody else is meant, nor for FOLLOW_UP_S after an answer.
 A request while a task runs replaces it, as speech interrupts the tools of a
 hosted Live model; a stop word stops it, with or without the name.
+
+An app that shows hints (capability `live.hint`) is told whether the name is
+needed right now (`live.state.open`), and gets a request it heard without the
+name (`live.transcript.ignored`): else people speak and nothing happens.
 
 A voice never answers a confirmation: there is no yes to overhear from a
 speaker. While the app reads a reply out it sends no audio, and the seconds
@@ -29,15 +34,19 @@ from ..audio.stt import make_stt, normalize_language
 from ..audio.utterance import is_stop
 from ..audio.vad import EnergyVAD, rms_dbfs
 from ..config import split_spec
-from .address import OTHER, Said, echoes, only_yes_or_no, understand
+from .address import OTHER, Said, command, echoes, follows_up, only_yes_or_no, understand
 
 NAME = "local"
 RATE = 24_000
 WINDOW_MS = 30
-FOLLOW_UP_S = 8.0
+FIRST_S = 25.0  # after hands-free was switched on
+FOLLOW_UP_S = 12.0
 # Follow-ups in a row without the name. A TV that sounds like a request gets
-# no further than this: after it, Freefall waits for its name again.
+# no further than this: after it, Freefall waits for its name again. Commands
+# that are known word for word do not count: no TV says "open Notepad".
 MAX_FOLLOW_UPS = 3
+HINTS = 4  # in a row, until the name is said: then it is somebody else's talk
+HINT_EVERY_S = 6.0
 QUIETER_DB = 14.0  # a follow-up this far below the voice that said the name is somebody else's
 LONG_S = 10.0  # longer speech is followed only when it began with the name ...
 HEAD_S = 3.0  # ... which these first seconds tell
@@ -91,6 +100,9 @@ class LocalLive:
         self.unfinished: tuple[str, float] | None = None  # a request that ended on "and", and until when it may go on
         self.replies: deque[tuple[float, str]] = deque(maxlen=4)  # (monotonic, text)
         self.ignored = 0  # utterances in a row that were for somebody else
+        self.nameless = False  # the user's setting: never needs its name
+        self.hints, self.hinted = 0, -60.0  # requests heard without the name, and when the last one was told
+        self.told_open: bool | None = None  # what the app was last told of the name
         self.generation = 0  # a stop makes everything heard before it void
         self.stats = {"heard": 0, "for_freefall": 0, "dropped": 0, "stt_ms": 0.0}
         self.closed = False
@@ -132,10 +144,26 @@ class LocalLive:
             self._let_go()
             await s.emit("live.state", on=False, provider=NAME, error=why)
             return
-        await s.emit("live.state", on=True, provider=NAME, audio_rate=RATE)
+        self.open_until = max(self.open_until, self.t + FIRST_S)
+        self.told_open = True
+        await s.emit("live.state", on=True, provider=NAME, audio_rate=RATE, **({"open": True} if self._hints() else {}))
         if not s.turn_busy():
             await s.label("Listening")
         self._judge_next()
+
+    def _hints(self) -> bool:
+        """The app shows when the name is needed."""
+        return "live.hint" in getattr(self.s, "capabilities", ())
+
+    def _tell_open(self) -> None:
+        """Tell the app when a request starts or stops needing the name."""
+        now = self._open_now() or self.s.turn_busy()
+        if now != self.told_open and self._hints() and self.stt is not None and not self.closed:
+            self.told_open = now
+            self._spawn(self.s.emit("live.state", on=True, provider=NAME, audio_rate=RATE, open=now))
+
+    def _open_now(self) -> bool:
+        return self.nameless or self.t <= self.open_until
 
     def _let_go(self) -> None:
         if not self.closed:
@@ -205,9 +233,10 @@ class LocalLive:
                 self._long(u)
         elif not self.vad.active:
             self._quiet()
+            self._tell_open()
 
     def _began(self) -> None:
-        follow_up = self.t <= self.open_until and not self.s.turn_busy()
+        follow_up = self._open_now() and not self.s.turn_busy()
         self.greet_at = None  # they go on by themselves
         self.now = u = Utterance(self.t, time.monotonic(), follow_up, follow_up and self.asked)
         idle = self.stt is not None and self.next is None and (self.judging is None or self.judging.done())
@@ -323,13 +352,16 @@ class LocalLive:
         said = self._meaning(text, u)
         if said.kind == "other":
             self.ignored += 1
+            await self._hint(text, u)
             return
-        self.ignored = 0
+        self.ignored = self.hints = 0
         self.stats["for_freefall"] += 1
         if said.named:
             self.voice_db, self.follow_ups = loudest(u.pcm), 0
         elif said.kind == "request":
-            self.follow_ups += 1
+            if self.voice_db is None:
+                self.voice_db = loudest(u.pcm)  # the one who switched it on
+            self.follow_ups += 0 if command(said.text) else 1
         if said.kind == "stop":
             await self._stop(text)
         elif said.kind == "name":
@@ -343,6 +375,17 @@ class LocalLive:
                 self.unfinished = (said.text.rstrip(" .,!"), self.t + GO_ON_S)
             else:
                 await self._request(said.text)
+
+    async def _hint(self, text: str, u: Utterance) -> None:
+        """It sounded like a request, but the name was missing: say so, or the
+        user waits for something that never comes. Not for a TV or a call: no
+        more than a few until the name is said."""
+        if not self._hints() or self.hints >= HINTS or self.t - self.hinted < HINT_EVERY_S or self._own_voice(text, u):
+            return
+        if not follows_up(text) or not self._same_voice(u.pcm):
+            return
+        self.hints, self.hinted = self.hints + 1, self.t
+        await self.s.emit("live.transcript", role="user", text=text.strip()[:200], final=True, ignored=True)
 
     def _meaning(self, text: str, u: Utterance) -> Said:
         if self._own_voice(text, u):
@@ -397,7 +440,7 @@ class LocalLive:
                 self.replies.append((time.monotonic(), str(notes[-1] if isinstance(notes, list) else notes)))
             self._open(asked=self._ended_on_a_question(data.get("task_id")))
         elif kind == "error" and data.get("code") not in NO_ANSWER:
-            self._open()
+            self._open(asked="Do you mean" in str(data.get("message") or ""))
 
     def _ended_on_a_question(self, task_id) -> bool:
         return task_id in getattr(self.s, "asked", ())

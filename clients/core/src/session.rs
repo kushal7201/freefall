@@ -548,6 +548,7 @@ impl<T: Transport> Client<T> {
             (cap::DRAW_VISIBLE, self.cfg.draw && self.cfg.draw_visible && !bound),
             (cap::LIVE, self.cfg.live),
             (cap::VOICE_OUT, self.cfg.live),
+            (cap::LIVE_HINT, self.cfg.live),
         ]
         .into_iter()
         .filter(|(_, has)| *has)
@@ -587,8 +588,13 @@ impl<T: Transport> Client<T> {
         self.send(ev::INPUT_AUDIO_END, &json!({ "pointer": pointer }))
     }
 
-    pub fn start_live(&mut self, provider: &str, speak: bool) -> Result<(), String> {
-        self.send(ev::LIVE_START, &json!({ "provider": provider, "speak": speak }))
+    /// `nameless`: act on a request without Freefall's name, too.
+    pub fn start_live(&mut self, provider: &str, speak: bool, nameless: bool) -> Result<(), String> {
+        let mut data = json!({ "provider": provider, "speak": speak });
+        if nameless {
+            data["nameless"] = json!(true);
+        }
+        self.send(ev::LIVE_START, &data)
     }
 
     pub fn stop_live(&mut self) -> Result<(), String> {

@@ -48,6 +48,7 @@ namespace Freefall.App
             Add("stt", "", true);
             Add("stt_language", "", true);
             Add("live_provider", "local", true);
+            Add("live_nameless", false, true);
             Add("speak", false, true);
             Add("confirmations", true, true);
             Range(Add("countdown", 15, true), 3, 60);

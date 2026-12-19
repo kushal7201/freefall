@@ -122,3 +122,48 @@ def test_its_own_reply_is_recognized():
     assert echoes("I opened note pad and typed hello", reply)
     assert not echoes("open the calculator", reply)
     assert not echoes("", reply)
+
+
+# ------------------------------------------------------- the name in Hindi speech
+
+# What the two models on this computer wrote for Hindi voices.
+IN_HINDI = [
+    ("फ्रीफॉल, नोटपैड खोलो", "नोटपैड खोलो"),
+    ("फ्री फॉल टाइम क्या हुआ है", "टाइम क्या हुआ है"),
+    ("फिर फाइल volume कम करो", "volume कम करो"),
+    ("half freefall brave खोलो", "brave खोलो"),
+    ("Hiffe fall, brave Kolo.", "brave Kolo."),
+    ("freefold नीचे scroll करो", "नीचे scroll करो"),
+    ("note pad खोलो freefall", "note pad खोलो"),
+    ("Freefall volume kam karo", "volume kam karo"),
+]
+
+
+@pytest.mark.parametrize("text, asked", IN_HINDI)
+def test_the_name_is_heard_in_hindi_speech(text, asked):
+    said = understand(text)
+    assert (said.kind, said.text, said.named) == ("request", asked, True)
+
+
+TO_EACH_OTHER = [
+    "मम्मी को फोन कर लेना",
+    "दरवाज़ा बंद कर दो",
+    "मुझे पानी दे दो",
+    "टीवी की आवाज़ कम करो",
+    "t v की आवाज कम करो",
+    "मैं थोड़ी देर में आता हूँ",
+    "चलो बाहर चलते हैं",
+    "फ्री में मिल रहा है",
+]
+
+
+@pytest.mark.parametrize("text", TO_EACH_OTHER)
+def test_what_people_say_to_each_other_in_hindi_is_not_for_freefall(text):
+    assert understand(text).kind == "other"
+    assert understand(text, follow_up=True).kind == "other"
+
+
+@pytest.mark.parametrize("text", ["नोटपैड खोलो", "volume कम करो", "नीचे scroll करो", "गाना चलाओ"])
+def test_a_command_in_hindi_needs_no_name_right_after_an_answer(text):
+    assert understand(text).kind == "other"
+    assert understand(text, follow_up=True).kind == "request"

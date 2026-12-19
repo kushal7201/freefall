@@ -982,6 +982,23 @@ fn hands_free_streams_until_it_is_off_and_is_deaf_to_itself() {
         json!({"role": "user", "text": "freefall open notepad", "final": true}),
     );
     assert_eq!(r.until("transcript")["text"], json!("freefall open notepad"));
+    // It needs its name again, and hears a request without it: the companion says so.
+    r.say("live.state", json!({"on": true, "provider": "local", "open": false}));
+    let l = r.until_where("live", |l| l["detail"].as_str().is_some_and(|d| d.contains("Freefall")));
+    assert_eq!(l["on"], json!(true));
+    r.until_where("activity", |a| a["text"] == "Say “Freefall …”");
+    r.say(
+        "live.transcript",
+        json!({"role": "user", "text": "open Notepad.", "final": true, "ignored": true}),
+    );
+    assert_eq!(r.until("transcript")["ignored"], json!(true));
+    r.until_where("activity", |a| a["text"] == "Say “Freefall, open Notepad”");
+    r.say("live.state", json!({"on": true, "provider": "local", "open": true}));
+    r.say(
+        "live.transcript",
+        json!({"role": "user", "text": "open Notepad", "final": true}),
+    );
+    r.until_where("activity", |a| a["text"] == "");
     r.app(json!({"do": "live", "on": false}));
     assert_eq!(r.until("live")["on"], json!(false));
     assert!(r.names().contains(&"live.stop".to_string()));

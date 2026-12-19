@@ -51,6 +51,10 @@ pub trait Host {
     fn set_keys(&mut self, talk: &str, open: &str, stop: &str) -> Result<(), String>;
     /// What the user does with mouse and keyboard. Called once.
     fn monitor(&mut self) -> UserMonitor;
+    /// The memory of this computer; None: not known.
+    fn memory(&self) -> Option<pick::Memory> {
+        None
+    }
 }
 
 /// Everything that reaches the engine from outside the brain.
@@ -143,6 +147,8 @@ const HOLD_BACK: Duration = Duration::from_millis(400);
 const THINK_FIRST: Duration = Duration::from_millis(500);
 /// What a preview says last may come after its task ended.
 const REHEARSED: Duration = Duration::from_millis(300);
+/// How long the companion shows how to say what was heard without the name.
+const HINT: Duration = Duration::from_secs(7);
 /// Hands-free stays deaf this long after a spoken reply.
 const ECHO: Duration = Duration::from_millis(400);
 /// `type` lines end where the Mac's do.
@@ -181,6 +187,10 @@ pub struct Engine<H: Host> {
     /// The user wants hands-free.
     live: bool,
     live_on: bool,
+    /// Hands-free takes a request without its name right now.
+    live_open: bool,
+    /// What it heard without the name, and when.
+    live_missed: Option<(String, Instant)>,
     deaf_until: Option<Instant>,
     speaking: bool,
     questions: VecDeque<ConfirmRequest>,
@@ -246,6 +256,8 @@ impl<H: Host> Engine<H> {
             talking: None,
             live: false,
             live_on: false,
+            live_open: true,
+            live_missed: None,
             deaf_until: None,
             speaking: false,
             questions: VecDeque::new(),
@@ -339,6 +351,7 @@ impl<H: Host> Engine<H> {
 
     /// What the companion shows follows from what happens now.
     fn show_activity(&mut self) {
+        let calls = self.live_words();
         let (state, text) = if self.talking.is_some() {
             ("listening", "")
         } else if self.question.is_some() {
@@ -350,11 +363,25 @@ impl<H: Host> Engine<H> {
                 "Waiting for you" => ("waiting", ""),
                 _ if self.asked_consent && !self.waiting.is_empty() => ("waiting", "Waiting for your OK"),
                 _ if !self.waiting.is_empty() => ("thinking", self.starting()),
-                _ if self.live_on && !self.speaking => ("listening", ""),
+                _ if self.live_on && !self.speaking => ("listening", calls.as_str()),
                 _ => ("idle", ""),
             }
         };
         self.set_activity(state, text);
+    }
+
+    /// What hands-free waits for: its name, when it needs it. Else people speak
+    /// and nothing happens. Empty: whatever is said now counts.
+    fn live_words(&mut self) -> String {
+        if self.live_missed.as_ref().is_some_and(|(_, at)| at.elapsed() >= HINT) {
+            self.live_missed = None;
+        }
+        match &self.live_missed {
+            Some((said, _)) if said.chars().count() <= 26 => format!("Say “Freefall, {said}”"),
+            Some(_) => "Say “Freefall” first".into(),
+            None if !self.live_open => "Say “Freefall …”".into(),
+            None => String::new(),
+        }
     }
 
     fn starting(&self) -> &'static str {
@@ -499,7 +526,7 @@ impl<H: Host> Engine<H> {
             self.close_session();
             self.open_session();
         }
-        if old.live_provider != self.s.live_provider && self.live {
+        if (old.live_provider != self.s.live_provider || old.live_nameless != self.s.live_nameless) && self.live {
             self.set_live(false);
             self.set_live(true);
         }
@@ -639,7 +666,7 @@ impl<H: Host> Engine<H> {
             self.problem(&p);
         }
         let named = Some(self.s.provider.clone()).filter(|p| !p.is_empty());
-        self.start_brain(named.unwrap_or_else(|| format!("ollama:{}", pick::TESTED[0])));
+        self.start_brain(named.unwrap_or_else(|| format!("ollama:{}", pick::SMALLEST)));
     }
 
     fn open_session(&mut self) {
@@ -920,7 +947,7 @@ impl<H: Host> Engine<H> {
                 let note = if list.is_none() { "Ollama is not running." } else { "" };
                 self.tell("list", json!({ "what": "models", "items": items, "note": note }));
                 if self.link == Link::Models {
-                    match pick::local(&list.unwrap_or_default()) {
+                    match pick::local(&list.unwrap_or_default(), self.h.memory()) {
                         Some(planner) => self.start_brain(planner),
                         None => self.without_model(Problem::new(
                             "No model yet",
@@ -1285,9 +1312,11 @@ impl<H: Host> Engine<H> {
     }
 
     fn start_live(&mut self) {
-        let (provider, speak) = (self.s.live_provider.clone(), self.s.speak);
-        if self.begin() && self.with_client(|c| c.start_live(&provider, speak)).is_some() {
+        let (provider, speak, nameless) = (self.s.live_provider.clone(), self.s.speak, self.s.live_nameless);
+        if self.begin() && self.with_client(|c| c.start_live(&provider, speak, nameless)).is_some() {
             self.live_on = true;
+            self.live_open = true;
+            self.live_missed = None;
             self.h.ear().stream();
         }
     }
@@ -1393,7 +1422,13 @@ impl<H: Host> Engine<H> {
             BrainEvent::TaskUpdated(t) => self.task(&t),
             BrainEvent::LiveState(l) => {
                 if l.on {
-                    let detail = l.provider.filter(|p| p != "local").unwrap_or_default();
+                    // Only hands-free on this computer says whether it needs its name.
+                    self.live_open = l.open.unwrap_or(true);
+                    let detail = match l.open {
+                        Some(true) => "Listening. Just say what you want.".into(),
+                        Some(false) => "Say “Freefall” first, then what you want.".into(),
+                        None => l.provider.filter(|p| p != "local").unwrap_or_default(),
+                    };
                     self.tell("live", json!({ "on": true, "detail": detail, "error": "" }));
                 } else if self.live {
                     self.live = false;
@@ -1407,6 +1442,13 @@ impl<H: Host> Engine<H> {
             }
             BrainEvent::LiveTranscript(t) => {
                 let last = t.is_final.unwrap_or(false);
+                if t.ignored.unwrap_or(false) {
+                    let said = t.text.trim().trim_end_matches(['.', '!', '?']).to_string();
+                    self.live_missed = Some((said, Instant::now()));
+                    let line = json!({ "role": t.role, "text": t.text, "final": true, "ignored": true });
+                    return self.tell("transcript", line);
+                }
+                self.live_missed = None;
                 if last && t.role == "user" {
                     self.shots.push_back(Instant::now());
                 }

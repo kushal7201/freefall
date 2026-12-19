@@ -238,6 +238,9 @@ pub struct LiveStart {
     /// Spoken replies are opt-in: anything but true keeps the voice silent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speak: Option<bool>,
+    /// Local hands-free acts on a request without the name, too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nameless: Option<bool>,
 }
 
 /// One row of the accessibility table. Role and names are untrusted app text.
@@ -595,6 +598,9 @@ pub struct LiveState {
     pub fps: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_rate: Option<u32>,
+    /// Hands-free on this computer needs no name right now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -613,6 +619,9 @@ pub struct LiveTranscript {
     pub text: String,
     #[serde(rename = "final", default, skip_serializing_if = "Option::is_none")]
     pub is_final: Option<bool>,
+    /// Heard without the name, and nothing was done.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ignored: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

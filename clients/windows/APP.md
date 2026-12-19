@@ -96,6 +96,7 @@ Missing keys take the default. The app stores them in
 | `stt` | `""` | speech-to-text spec; empty: an installed on-device model, else off |
 | `stt_language` | `""` | ISO 639-1, empty detects |
 | `live_provider` | `local` | hands-free: `local`, or a realtime model (`gemini-live:...`) |
+| `live_nameless` | `false` | local hands-free: act on a request without the name "Freefall", always, not only right after it was switched on or answered |
 | `speak` | `false` | play a hosted Live model's own voice |
 | `confirmations` | `true` | ask before sending, deleting, paying, passwords |
 | `countdown` | `15` | seconds a confirmation waits, 3 to 60 |
@@ -138,8 +139,8 @@ Every line has `ev`.
 | `home` | | It goes back to the pointer. |
 | `draw` | `op` (`add`, `erase`, `clear`, `move`), `shape` / `key` | Drawings, below. |
 | `key` | `name` (`open`, `escape`) | The open key was pressed, or Esc once: stop reading aloud. |
-| `live` | `on`, `detail`, `error` | |
-| `transcript` | `role` (`user`, `agent`), `text`, `final` | What was heard, in hands-free. |
+| `live` | `on`, `detail`, `error` | `detail`: what hands-free waits for, in words; it comes again when that changes. |
+| `transcript` | `role` (`user`, `agent`), `text`, `final`, `ignored` (absent: false) | What was heard, in hands-free. `ignored`: a request without the name, so nothing was done. `activity` then says how to ask. |
 | `list` | `what`, `items`, and for `speech` and `models` also `note` | Answer to `list`, and again when it changed. |
 | `speech` | `id`, `state` (`missing`, `installing`, `ready`, `cancelled`, `error`), `progress`, `error` | |
 | `pull` | `name`, `state` (`running`, `done`, `cancelled`, `error`), `progress`, `error` | `cancelled`: by the user, or another download replaced it. |

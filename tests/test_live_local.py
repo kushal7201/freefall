@@ -140,11 +140,93 @@ def test_a_request_with_the_name_goes_the_way_of_push_to_talk():
 
 def test_people_and_videos_start_nothing_and_are_not_shown():
     async def scene(room):
+        room.live.open_until = -1.0  # it was switched on a while ago
         for _ in range(4):
             await room.speak()
 
     room = run(scene, "Open the window, please.", "The market is in free fall.", "Stop.", "Yes.")
     assert room.started == [] and room.stops == [] and room.heard() == [] and room.says() == []
+
+
+def test_right_after_it_was_switched_on_the_name_is_not_needed():
+    async def scene(room):
+        await room.speak()
+        await room.answer()
+        await room.hear(quiet(int(local.FIRST_S * 1000)))
+        await room.speak()
+
+    room = run(scene, "Open Notepad.", "scroll down")
+    assert [t for t, _ in room.started] == ["Open Notepad."]
+
+
+def hints(room):
+    return [d["text"] for d in room.s.ws.of("live.transcript") if d.get("ignored")]
+
+
+def test_a_request_without_the_name_is_told_to_an_app_that_shows_it():
+    async def scene(room):
+        room.s.capabilities = {"live.hint"}
+        room.live.open_until = -1.0
+        for _ in range(3):
+            await room.speak(then=7000)
+
+    room = run(scene, "open the calculator", "so we went home and had dinner", "notepad kholo")
+    assert room.started == []
+    assert hints(room) == ["open the calculator", "notepad kholo"]  # people talking are not shown
+
+
+def test_an_app_that_shows_no_hints_gets_none():
+    async def scene(room):
+        room.live.open_until = -1.0
+        await room.speak(then=7000)
+
+    room = run(scene, "open the calculator")
+    assert room.heard() == [] and all("open" not in d for d in room.s.ws.of("live.state"))
+
+
+def test_a_tv_gets_few_hints_and_the_name_starts_them_anew():
+    async def scene(room):
+        room.s.capabilities = {"live.hint"}
+        room.live.open_until = -1.0
+        for _ in range(7):
+            await room.speak(then=7000)
+
+    said = ["open the calculator"] * 7
+    assert len(hints(run(scene, *said))) == local.HINTS
+
+
+def test_the_app_is_told_when_the_name_is_needed_again():
+    async def scene(room):
+        room.s.capabilities = {"live.hint"}
+        await room.hear(quiet(int(local.FIRST_S * 1000) + 500))
+        await room.speak()
+        await room.answer()
+        await room.hear(quiet(int(local.FOLLOW_UP_S * 1000) + 500))
+
+    room = run(scene, "Freefall, open Notepad")
+    assert [d["open"] for d in room.s.ws.of("live.state") if "open" in d] == [False, True, False]
+
+
+def test_the_user_can_do_without_the_name():
+    async def scene(room):
+        room.live.nameless = True
+        await room.hear(quiet(int(local.FIRST_S * 1000) + 500))
+        for _ in range(3):
+            await room.speak()
+            await room.answer()
+
+    room = run(scene, "open the calculator", "and then he said nothing at all to her", "volume badhao")
+    assert [t for t, _ in room.started] == ["open the calculator", "volume badhao"]
+
+
+def test_commands_that_are_known_follow_each_other_without_end():
+    async def scene(room):
+        for _ in range(6):
+            await room.speak()
+            await room.answer()
+
+    said = ["open Notepad", "scroll down", "volume badhao", "take a screenshot", "close this window", "next tab please"]
+    assert [t for t, _ in run(scene, *said).started][:5] == said[:5]
 
 
 def test_the_name_alone_is_answered_and_the_request_may_follow():
@@ -167,16 +249,16 @@ def test_nobody_is_interrupted_with_yes():
     assert room.says() == [] and room.started == [("open Notepad", True)]
 
 
-def test_after_an_answer_the_name_is_not_needed_for_eight_seconds_of_sound():
+def test_after_an_answer_the_name_is_not_needed_for_some_seconds_of_sound():
     async def scene(room):
         await room.speak()
         await room.answer()
         # The app reads the answer out and sends nothing meanwhile: however
-        # long that takes, the eight seconds have not begun.
+        # long that takes, the seconds have not begun.
         await room.hear(quiet(5000))
         await room.speak()
         await room.answer()
-        await room.hear(quiet(8500))
+        await room.hear(quiet(int(local.FOLLOW_UP_S * 1000) + 500))
         await room.speak()
 
     room = run(scene, "Freefall open Notepad", "scroll down", "scroll up")

@@ -117,11 +117,13 @@ pub mod cap {
     pub const DRAW_VISIBLE: &str = "draw.visible";
     pub const LIVE: &str = "live";
     pub const VOICE_OUT: &str = "voice.out";
+    /// Shows when hands-free needs its name, and what it heard without it.
+    pub const LIVE_HINT: &str = "live.hint";
 }
 
 /// Everything a Rust client may advertise. What a session sends depends on
 /// its backends and scope.
-pub const CAPABILITIES: [&str; 10] = [
+pub const CAPABILITIES: [&str; 11] = [
     cap::AX_QUERY,
     cap::AX_ELEMENTS,
     cap::AX_FOLLOW,
@@ -132,6 +134,7 @@ pub const CAPABILITIES: [&str; 10] = [
     cap::DRAW_VISIBLE,
     cap::LIVE,
     cap::VOICE_OUT,
+    cap::LIVE_HINT,
 ];
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -585,6 +588,9 @@ pub struct LiveState {
     /// Frames a second the model takes; absent or 0: none needed.
     #[serde(default)]
     pub fps: Option<f64>,
+    /// Hands-free on this computer: a request needs no name right now.
+    #[serde(default)]
+    pub open: Option<bool>,
     #[serde(default)]
     pub error: Option<String>,
 }
@@ -596,6 +602,9 @@ pub struct LiveTranscript {
     pub text: String,
     #[serde(rename = "final", default)]
     pub is_final: Option<bool>,
+    /// Heard without the name, and nothing was done.
+    #[serde(default)]
+    pub ignored: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

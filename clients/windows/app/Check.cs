@@ -127,7 +127,7 @@ namespace Freefall.App
             broken.Load();
             That("damage is seen", broken.Damaged && broken.S("mode") == "background");
             That("the damaged file is kept", File.Exists(path + ".bad") && !File.Exists(path));
-            That("every engine setting is sent", broken.ForEngine().Count == 25, broken.ForEngine().Count);
+            That("every engine setting is sent", broken.ForEngine().Count == 26, broken.ForEngine().Count);
         }
 
         static string Refused(string chord, bool talk, params string[] others)

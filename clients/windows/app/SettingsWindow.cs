@@ -380,6 +380,7 @@ namespace Freefall.App
             {
                 live.IsChecked = state.Live || state.LiveWanted;
                 detail.Text = state.LiveError.Length > 0 ? state.LiveError
+                    : state.Live && state.LiveDetail.Length > 0 ? state.LiveDetail
                     : "Keeps the microphone open and acts on what you say to Freefall. No keys to hold.";
                 Ui.Paint(detail, TextBlock.ForegroundProperty, state.LiveError.Length > 0 ? "CutawayText" : "Ink2");
             });
@@ -396,6 +397,9 @@ namespace Freefall.App
                 if (!all.Exists(delegate(Choice c) { return c.Id == now; })) all.Add(new Choice(now, now));
                 runs.Set(all, now);
             });
+            CheckBox nameless = Toggle(p, "live_nameless", "No name needed", "Off: it answers right away after you switch it on and after each answer. After a pause it waits for \u201CFreefall\u201D. "
+                + "On: every sentence that sounds like a request counts, from a video or a call too.");
+            p.On(Topic.Settings, delegate { nameless.IsEnabled = state.Settings.S("live_provider") == "local"; });
 
             p.Section("Spoken replies");
             CheckBox speak = Toggle(p, "speak_replies", "Speak replies", "Off by default. Answers are always written; this reads them out loud too.");

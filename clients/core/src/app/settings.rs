@@ -21,6 +21,8 @@ pub struct Settings {
     pub stt: String,
     pub stt_language: String,
     pub live_provider: String,
+    /// Hands-free acts on a request without its name, too.
+    pub live_nameless: bool,
     pub speak: bool,
     pub confirmations: bool,
     pub countdown: Duration,
@@ -55,6 +57,7 @@ impl Default for Settings {
             stt: String::new(),
             stt_language: String::new(),
             live_provider: "local".into(),
+            live_nameless: false,
             speak: false,
             confirmations: true,
             countdown: Duration::from_secs(15),
@@ -125,6 +128,7 @@ impl Settings {
             live_provider: Some(text("live_provider", ""))
                 .filter(|s| !s.is_empty())
                 .unwrap_or(d.live_provider),
+            live_nameless: yes("live_nameless", d.live_nameless),
             speak: yes("speak", d.speak),
             confirmations: yes("confirmations", d.confirmations),
             countdown: Duration::from_secs_f64(if seconds.is_finite() {

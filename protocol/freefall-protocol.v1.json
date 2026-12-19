@@ -23,7 +23,7 @@
   },
   "x-modes": ["dry-run", "background", "drive", "guide"],
   "x-default-mode": "dry-run",
-  "x-capabilities": ["ax.query", "ax.elements", "ax.follow", "live", "voice.out", "draw", "draw.visible", "routines", "open", "system", "text.read"],
+  "x-capabilities": ["ax.query", "ax.elements", "ax.follow", "live", "voice.out", "draw", "draw.visible", "routines", "open", "system", "text.read", "live.hint"],
   "x-client-errors": ["stale_target", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "background_focus", "bad_command", "draw_limit", "draw_secure_field", "draw_paused"],
   "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop", "overlay", "system"],
   "x-draw": {
@@ -172,7 +172,7 @@
         "mode": {"enum": ["dry-run", "background", "drive", "guide"]},
         "input_backend": {"type": "string", "maxLength": 64},
         "target_app": {"type": ["string", "null"], "maxLength": 256},
-        "capabilities": {"type": "array", "items": {"type": "string"}, "description": "What the client can do beyond v1 (x-capabilities); the brain sends what needs one only to a client that names it. ax.query answers ax.query, ax.elements pushes element tables of target_app, ax.follow pushes them of the app worked in when there is no target_app, text.read answers text.query, open runs open \"NAME\" lines (the macOS app runs them without saying so), system runs system lines (x-system), draw and draw.visible: x-draw, live and voice.out: Live mode, routines: routines.set."},
+        "capabilities": {"type": "array", "items": {"type": "string"}, "description": "What the client can do beyond v1 (x-capabilities); the brain sends what needs one only to a client that names it. ax.query answers ax.query, ax.elements pushes element tables of target_app, ax.follow pushes them of the app worked in when there is no target_app, text.read answers text.query, open runs open \"NAME\" lines (the macOS app runs them without saying so), system runs system lines (x-system), draw and draw.visible: x-draw, live and voice.out: Live mode, live.hint shows when hands-free needs its name (LiveState.open, LiveTranscript.ignored), routines: routines.set."},
         "drive_consent": {"type": "boolean"},
         "capture": {"enum": ["screen", "app"]},
         "confirmations": {"type": "boolean"},
@@ -348,7 +348,8 @@
       "type": "object", "additionalProperties": false,
       "properties": {
         "provider": {"type": ["string", "null"]},
-        "speak": {"type": ["boolean", "null"], "description": "Play the live model's voice. Spoken replies are opt-in: anything but true keeps it silent (transcripts still arrive)."}
+        "speak": {"type": ["boolean", "null"], "description": "Play the live model's voice. Spoken replies are opt-in: anything but true keeps it silent (transcripts still arrive)."},
+        "nameless": {"type": ["boolean", "null"], "description": "Hands-free on this computer (provider local): act on a request without Freefall's name too, not only right after it was switched on or answered."}
       },
       "examples": [{}, {"provider": "gemini-live", "speak": true}]
     },
@@ -555,6 +556,7 @@
         "provider": {"type": ["string", "null"]},
         "fps": {"type": ["number", "null"]},
         "audio_rate": {"type": "integer"},
+        "open": {"type": "boolean", "description": "Hands-free on this computer: a request needs no name right now. Sent, and sent again when it changes, to clients whose session.create capabilities include live.hint."},
         "error": {"type": "string"}
       },
       "examples": [{"on": true, "provider": "fake-live", "fps": 1, "audio_rate": 24000}]
@@ -562,7 +564,7 @@
     "LiveTranscript": {
       "x-events": ["live.transcript"], "x-direction": "brain-to-client", "x-swift": "LiveTranscript",
       "type": "object", "required": ["role", "text"], "additionalProperties": false,
-      "properties": {"role": {"enum": ["user", "agent"]}, "text": {"type": "string"}, "final": {"type": "boolean"}},
+      "properties": {"role": {"enum": ["user", "agent"]}, "text": {"type": "string"}, "final": {"type": "boolean"}, "ignored": {"type": "boolean", "description": "Hands-free on this computer heard a request without Freefall's name and did nothing: the app says how to ask. Only sent to clients whose session.create capabilities include live.hint."}},
       "examples": [{"role": "agent", "text": "Opening the search field", "final": false}]
     },
     "LiveActivity": {
