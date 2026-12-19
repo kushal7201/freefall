@@ -1,7 +1,8 @@
 """Speech-to-text on this computer: a small catalog of open models, run by
 ONNX Runtime on the CPU through onnx-asr.
 
-Specs: `parakeet:110m`, `parakeet:v3`, `canary:180m-flash`, `whisper:small`,
+Specs: `parakeet:110m`, `shruti:hinglish` (Hindi, English and both mixed: two
+small models), `parakeet:v3`, `canary:180m-flash`, `whisper:small`,
 `whisper:turbo`, and `local`: the best of them that is on this computer.
 A model is fetched once with `freefall speech-model install <spec>`, pinned to
 one revision and checked against the hashes below. After that nothing leaves
@@ -84,9 +85,11 @@ class LocalModel:
     speaks: tuple[str, ...] = ()  # understands only these languages; () many
     name: str = ""  # in the app's list
     note: str = ""
+    beside: str = ""  # the model that listens with it, downloaded with it
 
 
 SPLIT = "parakeet-split"  # audio/parakeet.py
+BOTH = "hindi-english"  # audio/shruti.py beside an English model (audio/bilingual.py)
 MODELS = {
     # The default on Windows: on a two-core laptop it answers in about half a
     # second, where v3 needs 1.5 s and more than twice the memory. The files
@@ -126,6 +129,43 @@ MODELS = {
         speaks=("en",),
         name="Parakeet 110M",
         note="English. Small and quick, for laptops without a graphics card.",
+    ),
+    # Shruti-1 Hindi by Udgam Labs (Apache 2.0): its int8 export. On the same
+    # two cores it writes a sentence of three seconds in 0.4 s, and gets six
+    # words in a hundred of read Hindi wrong, where Parakeet, which knows no
+    # Hindi, gets two in three.
+    "shruti:hinglish": LocalModel(
+        "shruti-hi-int8",
+        "udgamlabs/Shruti-ONNX",
+        "a15d53d46583a36213432797e4f5318d9f552437",
+        {
+            "shruti.json": (
+                "hi/onnx-int8/shruti.json",
+                94153,
+                "82aa655fef9ace280b626f5cfbbbe9a9e417c5c997a2708480e65d33ec3bdc45",
+            ),
+            "frontend.onnx": (
+                "hi/onnx-int8/frontend.onnx",
+                911143,
+                "0457d948c74b62e12b5d652d275269331092e13b22a2cdf64d2773c639a2b276",
+            ),
+            "encoder.onnx": (
+                "hi/onnx-int8/encoder.onnx",
+                19633861,
+                "b26a33cedf74ce11f13ad3854f3c0a34e7272c4e2dfd0d5cd2818185b029b996",
+            ),
+            "decoder.onnx": (
+                "hi/onnx-int8/decoder.onnx",
+                32293075,
+                "777870e340af2c5a9513f8bef14ecf0c2d57ba7dbfe8682a99674ec58dbd6f70",
+            ),
+        },
+        BOTH,
+        "int8",
+        speaks=("hi", "en"),
+        name="Hindi + English",
+        note="Hindi, English, and both in one sentence. Small and quick. Writes Hindi in Hindi letters.",
+        beside="parakeet:110m",
     ),
     "parakeet:v3": LocalModel(
         "parakeet-tdt-0.6b-v3-int8",
@@ -235,7 +275,29 @@ MODELS = {
         note="99 languages, accurate. Too slow without a fast computer; up to 4 GB of memory.",
     ),
 }
-DEFAULT = "parakeet:110m" if sys.platform == "win32" else "parakeet:v3"
+
+
+def in_india() -> bool:
+    """The region this Windows PC is set to, or a language of India among the
+    user's: Hindi is spoken there next to English, often in one sentence."""
+    if sys.platform != "win32":
+        return False
+    import winreg
+
+    def value(path: str, name: str):
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path) as key:
+                return winreg.QueryValueEx(key, name)[0]
+        except OSError:
+            return ""
+
+    languages = value(r"Control Panel\International\User Profile", "Languages") or []
+    return str(value(r"Control Panel\International\Geo", "Nation")) == "113" or any(
+        str(tag).lower().startswith("hi") or str(tag).lower().endswith("-in") for tag in languages
+    )
+
+
+DEFAULT = "parakeet:v3" if sys.platform != "win32" else "shruti:hinglish" if in_india() else "parakeet:110m"
 AUTO = "local"  # the best installed model, looked up for every request
 
 
@@ -255,14 +317,16 @@ def is_local(spec: str) -> bool:
 
 
 def ranking() -> list[str]:
-    """The models, best for this computer first."""
-    return sorted(MODELS, key=lambda spec: (spec != DEFAULT, MODELS[spec].speaks == ("en",)))
+    """The models, best for this computer first. The one for Hindi is asked
+    for by people who speak it: elsewhere it stands behind the others."""
+    return sorted(MODELS, key=lambda spec: (spec != DEFAULT, MODELS[spec].kind == BOTH, MODELS[spec].speaks == ("en",)))
 
 
 def pick(language: str = "") -> str | None:
     """What `local` stands for now: the best installed model that understands
     `language` (ISO 639-1; "" for none set), or None."""
-    for spec in ranking():
+    # One that was made for the language goes before one that knows a hundred.
+    for spec in sorted(ranking(), key=lambda spec: bool(language) and language not in MODELS[spec].speaks):
         speaks = MODELS[spec].speaks
         if (not language or not speaks or language in speaks) and installed(spec):
             return spec
@@ -352,10 +416,16 @@ def downloaded(exclude: str = "") -> str | None:
 
 def installed(spec: str) -> bool:
     """Sizes only: the hashes were checked when the files were written."""
-    folder = model_dir(spec)
+    folder, model = model_dir(spec), MODELS[spec]
     return all(
-        (folder / n).is_file() and (folder / n).stat().st_size == size for n, (_, size, _) in MODELS[spec].files.items()
-    )
+        (folder / n).is_file() and (folder / n).stat().st_size == size for n, (_, size, _) in model.files.items()
+    ) and (not model.beside or installed(model.beside))
+
+
+def _size(spec: str) -> int:
+    """Bytes, with the model that listens beside it."""
+    model = MODELS[spec]
+    return sum(size for _, size, _ in model.files.values()) + (_size(model.beside) if model.beside else 0)
 
 
 def catalog() -> list[dict]:
@@ -365,7 +435,7 @@ def catalog() -> list[dict]:
         {
             "id": spec,
             "name": MODELS[spec].name,
-            "size_mb": round(sum(size for _, size, _ in MODELS[spec].files.values()) / 1e6),
+            "size_mb": round(_size(spec) / 1e6),
             "note": MODELS[spec].note,
             "state": "ready" if ready and installed(spec) else "missing",
             "default": spec == DEFAULT,
@@ -527,6 +597,14 @@ def install(
     its hash matched, so a stopped download never looks installed."""
     model = MODELS[spec]
     folder = model_dir(spec)
+    if model.beside and not installed(model.beside):
+        share = _size(model.beside) / _size(spec)
+        whole = progress
+        install(model.beside, lambda part: whole(part * share), copies=copies, http=http)
+
+        def progress(part: float) -> None:
+            whole(share + part * (1 - share))
+
     try:
         folder.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
@@ -705,7 +783,16 @@ class Model:
 
             self.np = np
             self.options = {"language": language(m.languages)} if m.languages else {}
-            if m.kind == SPLIT:
+            self.hints = m.languages
+            if m.kind == BOTH:
+                from ..live.address import without_name
+                from .bilingual import Bilingual
+                from .shruti import Shruti
+
+                hindi = Shruti(model_dir(spec), _options(THREADS), _options(1))
+                self.asr = Bilingual(hindi, Model(m.beside).asr, without_name)
+                self.hints = m.speaks  # the user's own setting, if there is one
+            elif m.kind == SPLIT:
                 from .parakeet import SplitTransducer
 
                 self.asr = SplitTransducer(model_dir(spec), _options(THREADS), _options(1))
@@ -717,6 +804,8 @@ class Model:
                     sess_options=_options(THREADS),
                     providers=["CPUExecutionProvider"],
                 )
+        except LocalSpeechError:
+            raise  # of the model beside it
         except Exception as exc:
             raise _why_not_loaded(spec, exc) from exc
 
@@ -729,7 +818,7 @@ class Model:
         if len(wave) < RATE // 10:
             return ""
         # The loaded model is shared. Override its default only for this utterance.
-        options = {"language": language_hint} if language_hint in MODELS[self.spec].languages else self.options
+        options = {"language": language_hint} if language_hint in self.hints else self.options
         texts = (str(self.asr.recognize(part, sample_rate=RATE, **options)).strip() for part in _pieces(np, wave))
         return " ".join(t for t in texts if t)
 

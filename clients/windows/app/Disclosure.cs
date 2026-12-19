@@ -32,7 +32,7 @@ namespace Freefall.App
                 case "anthropic": case "claude": company = "Anthropic"; break;
                 case "gemini": case "google": case "gemini-live": case "gemini-duplex": company = "Google"; break;
                 case "deepseek": company = "DeepSeek"; break;
-                case "ollama": case "local": case "fake": case "demo": case "off": case "parakeet": case "canary": case "whisper": return null;
+                case "ollama": case "local": case "fake": case "demo": case "off": case "parakeet": case "shruti": case "canary": case "whisper": return null;
                 default: return vendor; // named by its own id, never left out
             }
             string made = model.IndexOf('/') > 0 ? Maker(model.Substring(0, model.IndexOf('/'))) : null;

@@ -170,6 +170,7 @@ def test_status_as_json_is_what_an_app_lists(folder, capsys):
 def test_automatic_takes_the_best_model_that_knows_the_language(monkeypatch):
     here = set()
     monkeypatch.setattr(local_speech, "installed", lambda spec: spec in here)
+    monkeypatch.setattr(local_speech, "DEFAULT", "parakeet:110m")  # of a Windows PC outside India
     assert local_speech.pick() is None and "No speech model" in (
         local_speech.problem("local") or local_speech.NO_RUNTIME
     )
@@ -177,7 +178,52 @@ def test_automatic_takes_the_best_model_that_knows_the_language(monkeypatch):
     assert local_speech.pick() == local_speech.DEFAULT
     assert local_speech.pick("fr") == "parakeet:v3"  # the small one knows English only
     assert local_speech.pick("hi") == "whisper:small"
+    here.add("shruti:hinglish")
+    assert local_speech.pick() == "parakeet:110m" and local_speech.pick("hi") == "shruti:hinglish"
+    monkeypatch.setattr(local_speech, "DEFAULT", "shruti:hinglish")
+    assert local_speech.pick() == "shruti:hinglish"
     assert local_speech.is_local("local")
+
+
+def test_the_model_for_hindi_brings_the_one_for_english(folder, monkeypatch):
+    """Two models listen, so both are downloaded, and one alone does not count."""
+    hindi = local_speech.MODELS["shruti:hinglish"]
+    assert hindi.beside == "parakeet:110m"
+    got, seen = [], []
+    monkeypatch.setattr(local_speech, "_download", lambda client, urls, target, size, sha, report: got.append(target))
+    monkeypatch.setattr(local_speech, "installed", lambda spec: spec in seen)
+    local_speech.install("shruti:hinglish", http=server([]))
+    folders = [p.parent.name for p in got]
+    english = local_speech.MODELS["parakeet:110m"]
+    assert folders == [english.folder] * len(english.files) + [hindi.folder] * len(hindi.files)
+    got.clear()
+    seen.append("parakeet:110m")
+    local_speech.install("shruti:hinglish", http=server([]))
+    assert {p.parent.name for p in got} == {hindi.folder}
+    sizes = {m["id"]: m["size_mb"] for m in local_speech.catalog()}
+    assert sizes["shruti:hinglish"] > sizes["parakeet:110m"]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="reads the registry of Windows")
+def test_a_pc_in_india_gets_the_model_for_hindi(monkeypatch):
+    import winreg
+
+    values = {"Nation": "244", "Languages": ["en-US"]}
+
+    class Key:
+        def __enter__(self):
+            return self
+
+        def __exit__(*_):
+            return None
+
+    monkeypatch.setattr(winreg, "OpenKey", lambda *_: Key())
+    monkeypatch.setattr(winreg, "QueryValueEx", lambda key, name: (values[name], 1))
+    assert not local_speech.in_india()
+    values["Languages"] = ["en-US", "en-IN"]
+    assert local_speech.in_india()
+    values.update(Nation="113", Languages=["en-US"])
+    assert local_speech.in_india()
 
 
 # ------------------------------------------------------- a model that does not start

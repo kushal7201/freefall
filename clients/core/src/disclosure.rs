@@ -24,6 +24,7 @@ const OFFLINE: &[&str] = &[
     "off",
     "whisper-local",
     "parakeet",
+    "shruti",
     "canary",
     "whisper",
 ];
@@ -293,7 +294,13 @@ mod tests {
         assert_eq!(recipient("jev", &none).as_deref(), Some("TypeSafe"));
         assert_eq!(recipient("groq:whisper-large-v3", &none).as_deref(), Some("Groq"));
         assert_eq!(recipient("whisper-local", &none), None);
-        for local in ["parakeet:v3", "canary:180m-flash", "whisper:small", "off"] {
+        for local in [
+            "parakeet:v3",
+            "shruti:hinglish",
+            "canary:180m-flash",
+            "whisper:small",
+            "off",
+        ] {
             assert_eq!(recipient(local, &none), None, "{local}");
         }
         assert_eq!(recipient("someco:model", &none).as_deref(), Some("someco"));

@@ -69,7 +69,7 @@ The app starts its own brain. Before you pick anything, **See it work first** on
 
 ### Windows
 
-This fork has a full app for Windows 10 and 11: a panel, the on-screen companion, push to talk, hands-free, all four modes, questions before anything that matters, and settings. It runs on a small free model on your PC (Ollama) by default: no account, no key, nothing leaves the computer. Build it and put it on your desktop with
+This fork has a full app for Windows 10 and 11: a panel, the on-screen companion, push to talk, hands-free, all four modes, questions before anything that matters, and settings. It runs on a small free model on your PC (Ollama) by default: no account, no key, nothing leaves the computer. It understands English, Hindi, and the two mixed in one sentence ("YouTube pe Arijit Singh ke gaane chalao"). Build it and put it on your desktop with
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File clients\windows\packaging\build-app.ps1 -Desktop
@@ -295,7 +295,7 @@ stt_language = "fr"
 
 Restart the brain for the change to take effect (quit and reopen the app if it starts the brain for you). For a brain you start yourself, you can also set `FREEFALL_STT_LANGUAGE=fr`. The code goes to speech-to-text (OpenAI, Groq, a compatible server, whisper-local or Gemini) and tells the planner how to read you; Live mode detects the language itself. Leave it unset or empty to keep automatic language detection.
 
-The on-device Canary model uses this setting for English (`en`), French (`fr`), German (`de`) and Spanish (`es`). With `auto` or another language, Canary keeps its usual language preference. On-device Parakeet and Whisper still detect the language themselves.
+The on-device Canary model uses this setting for English (`en`), French (`fr`), German (`de`) and Spanish (`es`). With `auto` or another language, Canary keeps its usual language preference. On-device Parakeet and Whisper still detect the language themselves. `shruti:hinglish` listens for both its languages with `auto`, and for one of them with `hi` or `en`.
 
 **Permissions.** Onboarding walks you through each one and opens the right System Settings page.
 
@@ -418,11 +418,12 @@ Speech-to-text (`--stt`) for push to talk: `openai:gpt-4o-mini-transcribe` by de
 |---|---|---|
 | `parakeet:v3` | 670 MB | recommended, 25 European languages |
 | `parakeet:110m` | 136 MB | English, the quickest: under half a second for a short request on a laptop. The Windows app's first choice |
+| `shruti:hinglish` | 189 MB | Hindi, English, and both in one sentence: about 0.4 s for a short request on a laptop. Comes with `parakeet:110m`, which writes the English. The first choice on a Windows PC in India |
 | `canary:180m-flash` | 580 MB | English, French, German or Spanish, selected with `stt_language` or your system preference |
 | `whisper:small` | 250 MB | 99 languages, weaker on single words |
 | `whisper:turbo` | 1.1 GB | 99 languages, slow on Intel Macs |
 
-In the app, download and pick one in Settings > Voice. From the command line: `freefall speech-model install parakeet:v3`, then `freefall serve --stt parakeet:v3`. The speech engine (ONNX Runtime, about 121 MB) comes with Freefall.dmg; a source install adds it when its Python is 3.12 or 3.13 (`make app`, or `pip install -e '.[local-stt]'`). Nothing installs Python packages later: Settings > Voice only downloads the model. While a model here is in use, your voice stays on this Mac and Live mode stays off. Files come from Hugging Face, pinned to a revision and checked by SHA-256; a copy already downloaded by Handy is reused. After that, transcription is offline. Parakeet and Canary are by NVIDIA (CC BY 4.0), Whisper by OpenAI; the ONNX files are by istupakov and onnx-community.
+In the app, download and pick one in Settings > Voice. From the command line: `freefall speech-model install parakeet:v3`, then `freefall serve --stt parakeet:v3`. The speech engine (ONNX Runtime, about 121 MB) comes with Freefall.dmg; a source install adds it when its Python is 3.12 or 3.13 (`make app`, or `pip install -e '.[local-stt]'`). Nothing installs Python packages later: Settings > Voice only downloads the model. While a model here is in use, your voice stays on this Mac and Live mode stays off. Files come from Hugging Face, pinned to a revision and checked by SHA-256; a copy already downloaded by Handy is reused. After that, transcription is offline. Parakeet and Canary are by NVIDIA (CC BY 4.0), Shruti-1 is by Udgam Labs (Apache 2.0), Whisper by OpenAI; the ONNX files are by istupakov and onnx-community.
 
 To remove a downloaded model, run `freefall speech-model remove <model>`, for example `freefall speech-model remove parakeet:v3`. If Windows says a file is in use, close the program using the model and retry. The command prints `missing` once the model folder is gone.
 
