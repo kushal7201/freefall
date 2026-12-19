@@ -19,7 +19,7 @@ import time
 from collections.abc import Iterable
 from dataclasses import replace
 
-from .. import ground, instant_words, recipes, sites, small_talk, this_pc
+from .. import ground, instant_words, notes, recipes, sites, small_talk, this_pc
 from ..act.keys import parse_combo
 from ..brain import lite
 from ..brain.loop import RunResult
@@ -39,6 +39,7 @@ FILLS_S = 3.0  # it shows controls, but not yet the one to write in
 SHOWS_S = 5.5  # anything else a step waits for
 ASKS_S = 1.6  # "Replace the file?" comes up after Save
 LOOKS = 2  # times the page is scrolled to find something
+LEARNS_S = 1.5  # the app sends its memory again
 
 
 UNSURE = "I do not know that well enough. Say “google it” and I look it up."
@@ -531,6 +532,8 @@ async def _planned(doer: Doer, s, t) -> tuple[Step, ...]:
         return (Step("look", said),)
     if doer.provider is None:
         raise Stuck("This needs a model. Pick one in Settings > Model")
+    if (app := recipes.bare_app(t.title)) is not None:
+        return (Step("open", app),)
     if not lite.acts(t.title):
         return ()
     app = s.working_app
@@ -622,7 +625,8 @@ async def answer(s, t, provider) -> None:
             b = s.brain(model=NoModel())
             b.task, b.users_own_lines = t.title, True
             card = texts._Card(s, b)
-            asked = lite.answering(t.title, s.answers, s.platform, s.working_app)
+            known = small_talk.told(s.memory)
+            asked = lite.answering(t.title, s.answers, s.platform, s.working_app, known)
             text, cut = await texts.write(
                 provider, asked, lite.ANSWER_TOKENS, card, hold=lambda draft: lite.unsure(draft, t.title)
             )
@@ -650,6 +654,40 @@ async def answer(s, t, provider) -> None:
         s.tasks.note(problem[:300], t.id)
         await s.emit("error", code=code, message=problem[:300])
     await _over(s, t, status, "question")
+
+
+async def note(s, t, ask: notes.Ask) -> None:
+    """Keep or read a note or a list (notes.py)."""
+    await s.publish_tasks()
+    if s.mode in ("dry-run", "guide"):
+        return await said(s, t, notes.would(ask))
+    try:
+        text = await asyncio.to_thread(notes.do, ask)
+    except asyncio.CancelledError:
+        await s._cancelled_job(t)
+        raise
+    await said(s, t, text, "kept or read a note of the user")
+
+
+async def learned(s, t, what: str) -> None:
+    """ "Remember that I am vegetarian": the app writes it down when the task
+    begins, and sends its memory again."""
+    await s.publish_tasks()
+    end = time.monotonic() + LEARNS_S
+    plain = " ".join(what.lower().split())
+    while not (kept := any(plain in f.lower() or f.lower() in plain for f in small_talk.told(s.memory))):
+        if time.monotonic() > end:
+            break
+        await asyncio.sleep(0.05)
+    if kept:
+        name = re.search(r"(?:my name is|call me)\s+(\S.{0,40})$", what, re.I)
+        hello = f"Nice to meet you, {name[1].strip(' .')}. " if name else ""
+        await said(
+            s, t, f"{hello}I will remember that. Settings > Privacy > Memory shows what I know.", "remembered it"
+        )
+    else:
+        why = "Memory is off, or it looks like a password. Settings > Privacy > Memory turns it on."
+        await said(s, t, f"I did not keep that: {why}", "did not remember it")
 
 
 async def fact(s, t, ask: tuple[str, str]) -> None:

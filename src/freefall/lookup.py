@@ -71,6 +71,12 @@ _LEAD = re.compile(
 )
 
 
+IN_GUIDE = (
+    "That changes from day to day, and the model on this computer does not know it. Switch to Background and ask "
+    "again: then I look it up on the web."
+)
+
+
 def query(text: str) -> str | None:
     """What to look up for `text`, or None when it is no question about now."""
     if not isinstance(text, str) or len(text) > 160 or "\n" in text.strip():

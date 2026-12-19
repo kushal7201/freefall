@@ -224,3 +224,100 @@ def test_the_pages_of_settings_are_complete():
     page, name = recipes.page_with("night light")
     assert (page.name, name) == ("Display", "Night light")
     assert recipes.page_with("the kitchen light") is None
+
+
+NETWORK = "look Here are its settings. Windows can also look for the problem itself: say “open troubleshoot settings”."
+
+
+@pytest.mark.parametrize(
+    "said, app, steps",
+    [
+        # pages of Settings by their name, and for what does not work
+        ("bluetooth settings", None, "open Bluetooth settings"),
+        ("the sound settings", None, "open Sound settings"),
+        ("night light", None, "open Night light settings | look Here is where you change that."),
+        ("my wifi is not working", None, f"open Wi-Fi settings | {NETWORK}"),
+        ("there is no sound", None, f"open Sound settings | {NETWORK}"),
+        ("is bluetooth on?", None, "open Bluetooth settings | look Here Windows shows whether Bluetooth is on."),
+        ("the text is too small", "Word", "open Text size settings | look Here you make the text of every app larger."),
+        ("I can't read this", "Google Chrome", "key ctrl+= | key ctrl+="),
+        ("I can't hear anything", None, "system mute off | system volume up 20"),
+        # words to type as they are, and words to come up with
+        ("write hello world in notepad", None, "open notepad | type hello world"),
+        ('write "good morning" in word', None, "open word | type good morning"),
+        ("type see you at five in notepad", None, "open notepad | type see you at five"),
+        ("write about dogs in notepad", None, "open notepad | write about dogs"),
+        ("write python code for a loop in notepad", None, "open notepad | write python code for a loop"),
+        # files
+        ("find files about taxes", None, "-"),
+        ("take a selfie", None, "open Camera | press Take Photo"),
+        # slides and the looks of a text
+        ("next slide", "PowerPoint", "key pagedown"),
+        ("go back one slide", "PowerPoint", "key pageup"),
+        ("start the slideshow", "PowerPoint", "key f5"),
+        ("start the presentation from here", "PowerPoint", "key shift+f5"),
+        ("start the slideshow", "Google Chrome", "-"),
+        ("make this bold", "Word", "key ctrl+b"),
+        ("underline this", "Google Chrome", "-"),
+    ],
+)
+def test_pages_words_and_slides(said, app, steps):
+    assert told(match(said, app)) == steps
+
+
+@pytest.mark.parametrize(
+    "said, steps",
+    [
+        ("find the file budget", "open files called budget"),
+        ("where is my file called invoice 2026?", "open files called invoice 2026"),
+        ("where are my photos of Goa", "open files called Goa"),
+        ("find files about taxes", "open files called taxes"),
+        ("open the last file I downloaded", "open my last download"),
+        ("open what I just downloaded", "open my last download"),
+        ("show me my last screenshot", "open my last screenshot"),
+        ("find the file menu", "-"),
+        ("find pictures of cats", "-"),
+        ("find a file", "-"),
+        (
+            "play some music",
+            "open https://www.youtube.com/results?search_query=popular+music+mix | pick popular music mix",
+        ),
+        ("hear some jazz", "open https://www.youtube.com/results?search_query=jazz | pick jazz"),
+        ("play music", "-"),
+    ],
+)
+def test_files_by_name_and_the_newest_one(said, steps):
+    assert told(match(said, first=True)) == steps
+
+
+def test_what_is_better_not_done_at_once_is_explained():
+    assert match("close all windows", first=True)[0].what.startswith("I close one window at a time")
+    steps = match("empty the recycle bin", first=True)
+    assert [s.do for s in steps] == ["open", "look"], "Freefall deletes nothing for good"
+
+
+MOM = "chat mom | fill Type a message Hi | key return"
+
+
+@pytest.mark.parametrize(
+    "said",
+    ["open whatsapp and message mom hi", "open WhatsApp, then send hi to mom", "send hi to mom on whatsapp", "whatsapp mom hi"]
+    + ["send a whatsapp message to mom saying hi", "send mom a message on whatsapp saying hi", "message mom on whatsapp saying hi"]
+    + ["on whatsapp tell mom hi", "send a whatsapp to mom hi"],
+)  # fmt: skip
+def test_a_message_in_every_order_people_say_it(said):
+    assert told(match(said)) == f"open WhatsApp | {MOM}"
+    assert told(match(said, "WhatsApp")) == MOM
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "text mom hi",
+        "send this file to mom on whatsapp",
+        "send a photo to mom on whatsapp",
+        "tell me a joke on whatsapp",
+    ],
+)
+def test_no_message_without_an_app_or_without_words(said):
+    assert match(said) is None

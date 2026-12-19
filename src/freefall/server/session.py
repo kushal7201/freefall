@@ -17,7 +17,21 @@ from io import BytesIO
 
 from PIL import Image
 
-from .. import days, dictation, draw, instant, lookup, luck, phrases, recipes, small_talk, sums, text_tools, this_pc
+from .. import (
+    days,
+    dictation,
+    draw,
+    instant,
+    lookup,
+    luck,
+    notes,
+    phrases,
+    recipes,
+    small_talk,
+    sums,
+    text_tools,
+    this_pc,
+)
 from ..app_notes import AppNotes
 from ..audio import local_speech
 from ..audio.local_speech import LocalSpeechError, is_local
@@ -1241,6 +1255,10 @@ class Session:
                 return self.start_said(text, said, mode)
             if jobs and not _AGAIN.match(text.strip()):
                 self._asked_last = (time.monotonic(), text)
+            # Notes and lists, and what the user tells of themself. A planner
+            # that sees the screen works in the app they use for that.
+            if jobs and (kept := await self._kept(text, mode)) is not None:
+                return kept
             # "Google it": what was asked before.
             if jobs and self.answers and phrases.looks_it_up(text):
                 if (look := phrases.look_up(self.answers[-1][0])) is not None:
@@ -1288,10 +1306,15 @@ class Session:
                 hour = time.localtime().tm_hour
                 if (result := small_talk.reply(text, hour=hour, model=small.model)) is not None:
                     return self.start_said(text, result, mode)
+                if (result := small_talk.of_mine(text, self.memory)) is not None:
+                    return self.start_said(text, result, mode)
                 guide = (mode or self.mode) == "guide"
-                if not guide and (what := lookup.query(text)) and (look := phrases.look_up(what)) is not None:
+                if (what := lookup.query(text)) and (look := phrases.look_up(what)) is not None:
+                    if guide:
+                        return self.start_said(text, lookup.IN_GUIDE, mode)
                     return self.start_instant(text, (look,), mode, decider, user=user)
-                if guide or lite.is_question(text) or lite.talks(text):
+                remark = lite.talks(text) and recipes.bare_app(text) is None  # "my calendar" is an app
+                if guide or lite.is_question(text) or remark:
                     return self.start_question(text, small, mode)
                 return await self.start_steps(text, None, mode, decider)
         self.require_key(provider or self.cfg.provider)
@@ -1540,6 +1563,22 @@ class Session:
         self.current = t.id
         self.job = asyncio.create_task(work(t))
         return self.describe(t)
+
+    async def _kept(self, text, mode):
+        """The task for a note, a list or something the user tells of
+        themself, with a small model on this computer; None for all else."""
+        ask = notes.match(text) if self.same_computer else None
+        fact = small_talk.remembers(text) if ask is None else None
+        about = small_talk.about_me(text, self.memory) if ask is fact is None else None
+        if (ask is fact is about is None) or await self.small_model() is None:
+            return None
+        if ask is not None:
+            return self._start_own(text, mode, lambda t: steps_run.note(self, t, ask), {"note": ask.do})
+        if fact is not None:
+            return self._start_own(text, mode, lambda t: steps_run.learned(self, t, fact), {"fact": "told"})
+        return self._start_own(
+            text, mode, lambda t: steps_run.said(self, t, about, "told what is known"), {"fact": "me"}
+        )
 
     def worked_out(self, text):
         """A result that takes no model and no look at anything: a sum, a

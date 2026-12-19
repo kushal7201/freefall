@@ -130,7 +130,8 @@ fn stated_preference(text: &str) -> Option<String> {
     };
     for p in ["remember that ", "remember: ", "remember "] {
         if let Some(rest) = after(p) {
-            return Some(rest);
+            // "remember to call Sam" is a thing to do, not a fact.
+            return (!rest.to_lowercase().starts_with("to ")).then_some(rest);
         }
     }
     [
@@ -283,6 +284,7 @@ mod tests {
         );
         assert_eq!(stated_preference("Remember: milk").as_deref(), Some("milk"));
         assert_eq!(stated_preference("open the file I like"), None);
+        assert_eq!(stated_preference("remember to buy milk"), None);
         assert_eq!(stated_preference("é"), None);
     }
 

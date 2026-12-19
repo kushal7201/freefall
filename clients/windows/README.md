@@ -43,6 +43,8 @@ Freefall does not ask it to. It splits the work:
 | "subscribe to this channel", "click Save" | the control with that name on the screen, no model (`ground.py`) |
 | "15% of 240", "5 miles in km", "how many days until Christmas?", "flip a coin" | worked out, no model (`sums.py`, `days.py`, `luck.py`) |
 | "why is my computer slow?", "how much disk space do I have?", "which apps are open?" | read from this computer, no model (`this_pc.py`) |
+| "take a note: …", "add milk to my shopping list", "remember to call the bank", "read my notes" | plain text files in `Documents\Freefall`, no model (`notes.py`) |
+| "remember that I am vegetarian", "what is my name?" | the app's Memory, which Settings > Privacy shows and clears (`small_talk.py`); the model hears it with a question about you |
 | "read this aloud" | the voice of Windows, no model (`text_tools.py`, the app's `Speech.cs`) |
 | "latest cricket score", "price of gold today", "restaurants near me" | looked up on the web: a model on this computer does not know them and would make them up (`lookup.py`). After any answer, "google it" looks up what you asked |
 | "hello", "what can you do?", "are you free?" | fixed words (`small_talk.py`) |

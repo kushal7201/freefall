@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 import screens as S
-from freefall import days, dictation, lookup, luck, phrases, recipes, small_talk, sums, text_tools, this_pc
+from freefall import days, dictation, lookup, luck, notes, phrases, recipes, small_talk, sums, text_tools, this_pc
 from freefall.audio.utterance import is_stop
 from freefall.brain import lite
 from freefall.server.session import _AGAIN
@@ -20,7 +20,12 @@ HELP = json.loads((Path(__file__).parent.parent / "clients/windows/app/help.json
 CAN = frozenset({"open", "system"})
 NOW = (14, 20, 5)
 # The app a phrase is said in, when it needs one.
-APPS = {"rename this file to budget": "File Explorer", "reply that I am on my way": "WhatsApp"}
+APPS = {
+    "rename this file to budget": "File Explorer",
+    "reply that I am on my way": "WhatsApp",
+    "make this bold": "Word",
+}
+APPS |= dict.fromkeys(("next slide", "previous slide", "start the slideshow"), "PowerPoint")
 
 
 def way(said: str) -> str:
@@ -29,6 +34,8 @@ def way(said: str) -> str:
     table = S.screen(*S.YOUTUBE, app=app)
     if is_stop(said) or dictation.starts(said) or _AGAIN.match(said) or phrases.looks_it_up(said):
         return "instant"
+    if notes.match(said) or small_talk.remembers(said) or small_talk.about_me(said, ""):
+        return "fact"
     if recipes.match(said, app=app, table=table, now=NOW, can=CAN, first=True):
         return "job"
     if phrases.match(said, can=set(CAN), app=app, platform="windows"):

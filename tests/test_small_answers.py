@@ -10,7 +10,7 @@ import sys
 
 import pytest
 
-from freefall import days, lookup, luck, phrases, small_talk, this_pc
+from freefall import days, lookup, luck, notes, phrases, small_talk, this_pc
 
 TODAY = dt.date(2026, 12, 19)  # a Saturday
 
@@ -262,6 +262,7 @@ def test_google_it_means_the_question_before():
         ("what are my pc specs", ("specs", "")),
         ("which windows version do i have", ("specs", "")),
         ("how long has my computer been on", ("uptime", "")),
+        ("what is my screen resolution", ("screen", "")),
     ],
 )
 def test_questions_about_this_computer(asked, fact):
@@ -284,7 +285,113 @@ def test_this_computer_tells_about_itself():
     specs = this_pc.tell(("specs", ""))
     assert "- Windows: Windows" in specs and "- Processor: " in specs and "- Memory: " in specs
     assert this_pc.tell(("uptime", "")).startswith("This computer has been on for ")
+    assert re.match(r"\d{3,} × \d{3,} pixels at \d+ Hz|Windows does not say", this_pc.tell(("screen", "")))
     assert "network" in this_pc.tell(("address", "")) or "connected" in this_pc.tell(("address", ""))
     assert this_pc.tell(("open", ""))
     slow = this_pc.tell(("slow", ""))
     assert "- Memory: " in slow and "- Processor: " in slow and "- Most memory: " in slow
+
+
+# ------------------------------------------------------- notes and lists
+
+
+def did(said, folder, now=1_797_600_000.0):
+    return notes.do(notes.match(said), folder, now)
+
+
+def test_a_note_is_kept_in_a_file_and_read_back(tmp_path):
+    where = tmp_path / "Documents" / "Freefall"  # made when it is needed
+    assert did("read my notes", where) == "Your notes are empty."
+    assert did("take a note: the key is under the mat", where).startswith("Noted: “The key is under the mat”.")
+    assert did("note to self call the bank", where).startswith("Noted: “Call the bank”.")
+    shown = did("what did I note down", where)
+    assert re.search(r"- The key is under the mat \(\d+ \w+, \d\d:\d\d\)\n- Call the bank \(", shown)
+    assert did("delete my last note", where) == "Deleted the last note: “Call the bank”."
+    assert "bank" not in did("read my notes", where)
+    assert [p.name for p in where.iterdir()] == ["Notes.txt"], "nothing half written is left"
+    # A line the user wrote into the file by hand shows as it is.
+    with open(where / "Notes.txt", "a", encoding="utf-8") as f:
+        f.write("2026-99-99 10:00  odd\nby hand é\n")
+    assert did("my notes", where).endswith("- 2026-99-99 10:00  odd\n- by hand é")
+
+
+def test_a_list_grows_and_shrinks_and_can_be_fetched_back(tmp_path):
+    assert did("add milk, eggs and bread to my shopping list", tmp_path).endswith("3 things on it.")
+    assert (
+        did("add milk and rice to my grocery list", tmp_path) == "Added “rice” to your shopping list. 4 things on it."
+    )
+    assert did("add milk to my shopping list", tmp_path) == "“milk” is on your shopping list already."
+    assert did("what's on my shopping list?", tmp_path) == "Shopping list:\n\n- milk\n- eggs\n- bread\n- rice"
+    assert did("take the eggs off my shopping list", tmp_path) == "Took “eggs” off your shopping list. 3 left."
+    assert did("remove cheese from my shopping list", tmp_path) == "“cheese” is not on your shopping list."
+    assert did("clear my shopping list", tmp_path).startswith("Cleared your shopping list.")
+    assert did("show my shopping list", tmp_path) == "Your shopping list is empty."
+    assert (tmp_path / "Shopping list (cleared).txt").read_text(encoding="utf-8-sig").split() == [
+        "milk",
+        "bread",
+        "rice",
+    ]
+
+
+def test_things_to_do_without_a_time_go_on_a_list(tmp_path):
+    assert did("remember to buy milk", tmp_path) == "Added “buy milk” to your to-do list. 1 thing on it."
+    assert did("remind me to call Sam tomorrow", tmp_path).startswith("Added “call Sam tomorrow”")
+    for timed in ("remind me to call mom at 5 pm", "remind me to call mom in 10 minutes", "remind me to go by noon"):
+        assert notes.match(timed) is None, timed
+
+
+def test_a_file_that_cannot_be_used_is_told(tmp_path):
+    (tmp_path / "Notes.txt").mkdir()
+    assert did("take a note: hello", tmp_path).startswith(f"I could not use {tmp_path / 'Notes.txt'}: ")
+    (tmp_path / "Shopping list.txt").write_bytes(b"\xff\xfe\x00\xd8x")
+    assert "not plain text" in did("my shopping list", tmp_path)
+    many = "\n".join(str(i) for i in range(notes.MAX_LINES))
+    (tmp_path / "To-do list.txt").write_text(many, encoding="utf-8")
+    assert "is full" in did("add one more to my to do list", tmp_path)
+
+
+@pytest.mark.parametrize(
+    "asked",
+    ["make a note about my trip", "take a note for Sam", "write a list of animals", "add this song to my playlist", "add this to my list"]
+    + ["show my contact list", "notes app", "list the files", "read the list", "make a shopping list", "add Sam to the mailing list"]
+    + ["note", "new note", "write hello in notepad", "add a table to the document", "remember that I use Edge", ""],
+)  # fmt: skip
+def test_what_is_no_note_and_no_list_of_ours(asked):
+    assert notes.match(asked) is None
+
+
+# ------------------------------------------- what the user told of themself
+
+MEMORY = "Stated preferences: my name is Anna | I use Edge\nRecent tasks (newest first): open notepad"
+
+
+def test_what_the_user_told_is_known():
+    assert small_talk.about_me("what's my name?", MEMORY) == "You are Anna."
+    assert small_talk.about_me("what do you know about me", MEMORY) == "You told me:\n\n- My name is Anna\n- I use Edge"
+    assert "remember that my name is" in small_talk.about_me("who am I", "")
+    assert small_talk.about_me("what do you remember", "Recent tasks (newest first): x").startswith("Nothing yet.")
+    assert small_talk.about_me("forget everything", MEMORY) == small_talk.FORGET
+    assert small_talk.about_me("forget it", MEMORY) is None and small_talk.about_me("who is Anna", MEMORY) is None
+
+
+def test_what_is_mine_is_told_only_when_it_is_known():
+    memory = "Stated preferences: my favorite food is dosa | My sister is Priya"
+    assert small_talk.of_mine("what's my favourite food?", memory) == "You told me: my favorite food is dosa."
+    assert small_talk.of_mine("who is my sister", memory) == "You told me: my sister is Priya."
+    unknown = "You have not told me. Say “remember that my blood group is …”, and I know it from then on."
+    assert small_talk.of_mine("what is my blood group", memory) == unknown
+    for other in (
+        "what is the capital of Peru",
+        "why is my wifi slow",
+        "what is my",
+        "open my mail",
+        "how is my driving",
+    ):
+        assert small_talk.of_mine(other, memory) is None, other
+
+
+def test_what_is_a_fact_to_remember():
+    assert small_talk.remembers("remember that I am vegetarian.") == "I am vegetarian"
+    assert small_talk.remembers("my name is Anna") == "my name is Anna"
+    for other in ("remember to buy milk", "remember", "call me back", "call me at five", "do you remember me"):
+        assert small_talk.remembers(other) is None, other

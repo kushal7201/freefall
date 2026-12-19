@@ -1,4 +1,5 @@
-"""Small talk, and what people ask about Freefall itself.
+"""Small talk, what people ask about Freefall itself, and what they told it of
+themself.
 
     "hello"               -> "Hello! What can I do for you? …"
     "what can you do?"    -> what to say, by example
@@ -133,7 +134,7 @@ CAN = """I do things on this computer when you ask. Try one of these:
 - “turn on dark mode” or “set the volume to 30”
 - “play lofi beats” or “search the web for train times”
 - “what is on my screen?” or “summarize this”
-- “set a timer for 10 minutes” or “take a screenshot”
+- “set a timer for 10 minutes” or “add milk to my shopping list”
 - “dictate”, and everything you say is typed
 
 You can ask me any question too. The whole list is under “What can I say?”."""
@@ -195,3 +196,71 @@ def nothing_open(text: str) -> str | None:
     if re.match(r"(?:no|nope|nah|never|nothing|not|that|forget|leave|cancel)\b", _key(text)):
         return "All right. I am here when you need me."
     return "All right. What shall I do? Nothing is waiting for an answer."
+
+
+# ------------------------------------------------- what the user told of themself
+
+_REMEMBER = re.compile(
+    r"^(?:please\s+)?(?:remember(?:\s+that|:)?\s+(?!to\b)(?P<fact>.+)|(?P<name>my\s+name\s+is\s+.+|call\s+me\s+(?!back|later|when|if|at|in)\S.*))$",
+    re.I,
+)
+_WHO_AM_I = re.compile(r"^(?:what(?:'?s| is) my name|who am i|do you know (?:my name|who i am))$")
+_ABOUT_ME = re.compile(
+    r"^(?:what do you (?:know|remember) (?:about|of) me|do you (?:know|remember) me|what (?:have i told you|did i tell you)(?: about me)?"
+    r"|what do you remember|show(?: me)? (?:your|my) memory)$"
+)
+_FORGET = re.compile(
+    r"^(?:forget (?:everything|all(?: of it)?|me|about me|what (?:you know|i told you))(?: .*)?|clear (?:your|my) memory|delete (?:your|my) memory)$"
+)
+FORGET = "Settings > Privacy > Memory shows everything I remember. “Clear” there forgets all of it."
+
+
+def remembers(text: str) -> str | None:
+    """The fact in "remember that I am vegetarian", "my name is Anna"."""
+    m = _REMEMBER.match(wording(text).strip(" .!")) if isinstance(text, str) and len(text) <= 300 else None
+    return " ".join((m["fact"] or m["name"]).split()) if m else None
+
+
+def told(memory: str) -> list[str]:
+    """What the user stated, of the memory the app sends (core store.rs)."""
+    for line in memory.splitlines():
+        if line.startswith("Stated preferences:"):
+            return [p.strip() for p in line.partition(":")[2].split(" | ") if p.strip()]
+    return []
+
+
+def about_me(text: str, memory: str) -> str | None:
+    """An answer about the user, from what they told; None for anything else."""
+    s = _key(wording(text)) if isinstance(text, str) and len(text) <= 120 else ""
+    if _FORGET.match(s):
+        return FORGET
+    known = told(memory)
+    if _WHO_AM_I.match(s):
+        for fact in known:
+            if m := re.search(r"(?:my name is|call me|i am called|i'm called)\s+(.{1,60})$", fact, re.I):
+                return f"You are {m[1].strip(' .')}."
+        return "You have not told me. Say “remember that my name is …”, and I know it from then on."
+    if _ABOUT_ME.match(s):
+        if not known:
+            return "Nothing yet. Say “remember that …” with something about you, like “remember that I am vegetarian”."
+        return "You told me:\n\n" + "\n".join(f"- {fact[0].upper()}{fact[1:]}" for fact in known)
+    return None
+
+
+_MINE = re.compile(
+    r"^(?:(?:what|which|when|where|who)(?:'?s| is| are| was| were)|(?:do you know|tell me)(?: (?:what|when|where|who))?) my (?P<what>[\w][\w' ]{1,40}?)(?: is| are)?$"
+)
+
+
+def of_mine(text: str, memory: str) -> str | None:
+    """ "What is my favourite food?": only what the user told. A model makes
+    one up. None when the question is about something else."""
+    m = _MINE.match(_key(wording(text))) if isinstance(text, str) and len(text) <= 120 else None
+    if not m:
+        return None
+    plain = lambda t: {w.replace("favorite", "favourite").rstrip("s") for w in _key(t).split()}  # noqa: E731
+    what = plain(m["what"])
+    for fact in told(memory):
+        if what <= plain(fact):
+            return f"You told me: {fact[0].lower() if not fact.startswith('I ') else fact[0]}{fact[1:]}."
+    return f"You have not told me. Say “remember that my {m['what']} is …”, and I know it from then on."

@@ -167,25 +167,37 @@ _RECIPE = re.compile(r"^(?:an?\s+|the\s+)?(?:(?:\w+\s+)?recipes?\s+(?:for|of)\s+
 _IN_APP = re.compile(r"\b(?:here|this app|this program|in this)\b|^how (?:do|can|would|should) (?:i|you|we)\b", re.I)
 
 
+# About the user themself: "what should I cook tonight?"
+_OF_ME = re.compile(r"\b(?:i|i'm|me|my|mine|we|us|our)\b", re.I)
+
+
 def answering(
-    question: str, earlier: Sequence[tuple] = (), platform: str | None = None, app: str | None = None
+    question: str,
+    earlier: Sequence[tuple] = (),
+    platform: str | None = None,
+    app: str | None = None,
+    known: Sequence[str] = (),
 ) -> list[Message]:
     """`earlier`: (question, answer) pairs, oldest first. The last one is told
-    as the conversation it was: "and of New Zealand?" means nothing alone."""
+    as the conversation it was: "and of New Zealand?" means nothing alone.
+    `known`: what the user told about themself."""
     out = preamble(platform)
     if earlier and (len(question.split()) <= 6 or _REFERS.search(question)):
         asked, said = earlier[-1][0], earlier[-1][1]
         out += [Message("user", f"Question: {_line(asked, 200)}"), Message("assistant", _line(said, 400))]
     s = question.strip()[:TASK_CHARS]
+    # Said first, as a person would: after the question the model takes it
+    # for something to type.
+    mine = _line("; ".join(known), 240).strip(" .") + ". " if known and _OF_ME.search(question) else ""
     if is_question(s):
-        asked = f"Question: {s}"
+        asked = f"Question: {mine}{s}"
     elif m := _RECIPE.match(wording(s).strip(" .!?")):
         asked = f"Write: a simple recipe for {m[1] or m[2]}: the ingredients, then the steps"
     elif talks(s):
         # As a question of its own it is taken for something to do.
         asked = f'Question: I say to you: "{_line(s, TASK_CHARS)}". What do you say back?'
     else:
-        asked = f"Question: Tell me: {s}"
+        asked = f"Question: {mine}Tell me: {s}"
     if app and _IN_APP.search(question):
         asked += f"\nIn front: {_line(app, 50)}"
     return [*out, Message("user", asked)]
@@ -269,7 +281,8 @@ def is_question(task: str) -> bool:
 # Something to do starts with one of these, or has one of `_DOES` in it.
 _ACTS = re.compile(
     r"^(?:open|close|quit|exit|click|double[- ]?click|right[- ]?click|press|tap|hit|push|type|write|enter|scroll|play|pause|stop|start|launch"
-    r"|run|save|go|show|find|search|look|google|turn|switch|toggle|set|change|make|create|new|add|delete|remove|erase|rename|move|copy|cut"
+    r"|run|save|go|show|find|search|look|google|turn|switch|toggle|set|change|make|create|new(?!\s+(?:york|delhi|zealand|jersey|mexico|orleans|year)\b)"
+    r"|add|delete|remove|erase|rename|move|copy|cut"
     r"|paste|undo|redo|select|deselect|highlight|mark|download|upload|install|uninstall|update|upgrade|send|reply|respond|forward|tell"
     r"|message|text|e-?mail|mail|call|dial|book|order|buy|pay|reserve|print|scan|share|post|publish|check|uncheck|tick|untick|clear|empty"
     r"|clean|fill|put|take|get|fetch|bring|pick|choose|drag|drop|resize|zoom|rotate|crop|connect|disconnect|pair|join|leave|record|capture"

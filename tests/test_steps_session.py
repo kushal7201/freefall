@@ -529,7 +529,7 @@ def test_a_fact_about_this_computer_is_read_from_it(monkeypatch):
             calls = small(monkeypatch, "You have 500 GB.")
             monkeypatch.setattr("freefall.this_pc.tell", lambda ask: f"told {ask[0]}")
             monkeypatch.setattr(type(app.s), "same_computer", True)
-            app.s.memory = True
+            app.s.memory = "Recent tasks (newest first): x"
             a = await app.ask("how much disk space do I have?")
             assert (a.says, a.lines, a.state, calls) == (["told disk"], [], "done", [])
             # A planner, which can be a hosted one, hears that it was told, not what.
@@ -553,5 +553,87 @@ def test_reading_aloud_takes_no_model_and_marks_the_card(monkeypatch):
             app.text["selection"] = None
             b = await app.ask("read this page aloud")
             assert b.state == "stopped" and b.errors[0][1].startswith("There is no text to read")
+
+    run(go())
+
+
+def test_notes_and_lists_are_kept_without_a_model(monkeypatch, tmp_path):
+    async def go():
+        async with pc(monkeypatch, config=SMALL) as app:
+            calls = small(monkeypatch, "open Notepad")
+            monkeypatch.setattr("freefall.notes.folder", lambda: tmp_path)
+            monkeypatch.setattr(type(app.s), "same_computer", True)
+            app.s.memory = "Recent tasks (newest first): x"
+            a = await app.ask("add milk and eggs to my shopping list")
+            assert a.says == ["Added “milk” and “eggs” to your shopping list. 2 things on it."]
+            b = await app.ask("open my shopping list")
+            assert b.says == ["Shopping list:\n\n- milk\n- eggs"]
+            assert (a.lines, b.lines, calls) == ([], [], [])
+            assert "milk" not in str([h[1] for h in app.s.history]), "a planner hears nothing of what is in it"
+
+    run(go())
+
+
+def test_a_dry_run_keeps_no_note(monkeypatch, tmp_path):
+    async def go():
+        async with pc(monkeypatch, "dry-run", config=SMALL) as app:
+            small(monkeypatch, "never asked")
+            monkeypatch.setattr("freefall.notes.folder", lambda: tmp_path)
+            monkeypatch.setattr(type(app.s), "same_computer", True)
+            a = await app.ask("take a note: call the bank")
+            assert a.says == ["Dry run: would add “Call the bank” to your notes"]
+            assert list(tmp_path.iterdir()) == []
+
+    run(go())
+
+
+def test_what_the_user_tells_is_remembered_by_the_app(monkeypatch):
+    async def go():
+        async with pc(monkeypatch, config=SMALL) as app:
+            seen = []
+            small(monkeypatch, "Try a lentil curry.", seen=seen)
+            monkeypatch.setattr("freefall.server.steps.LEARNS_S", 0.2)
+            off = await app.ask("remember that I am vegetarian")
+            assert off.says[0].startswith("I did not keep that: Memory is off")
+            # The app writes it down when the task begins, and sends its memory.
+            app.s.memory = "Stated preferences: I am vegetarian | my name is Anna"
+            on = await app.ask("remember that I am vegetarian")
+            assert on.says[0].startswith("I will remember that.")
+            me = await app.ask("my name is Anna")
+            assert me.says[0].startswith("Nice to meet you, Anna. I will remember that.")
+            assert (await app.ask("what is my name?")).says == ["You are Anna."]
+            assert seen == [], "no model so far"
+            await app.ask("what should I cook tonight?")
+            assert seen[-1][-1] == "Question: I am vegetarian; my name is Anna. what should I cook tonight?"
+            mine = await app.ask("what is my favourite food?")
+            assert mine.says[0].startswith("You have not told me.") and len(seen) == 1, "a model makes one up"
+            await app.ask("why is the sky blue?")
+            assert seen[-1][-1] == "Question: why is the sky blue?"
+
+    run(go())
+
+
+def test_an_app_named_alone_is_opened_unless_the_screen_has_one(monkeypatch):
+    async def go():
+        async with pc(monkeypatch, config=SMALL) as app:
+            calls = small(monkeypatch, "never asked")
+            app.apps["calendar"] = "Calendar"
+            a = await app.ask("my calendar")
+            assert (a.lines, a.note) == (['open "Calendar"'], "Opened Calendar")
+            app.app = "Word"
+            app.screens["Word"] = S.rows("button: Settings", "field: Page")
+            await app.look()
+            b = await app.ask("settings")
+            assert b.lines == ["press #1"] and calls == []
+
+    run(go())
+
+
+def test_guide_mode_says_what_it_does_not_know(monkeypatch):
+    async def go():
+        async with pc(monkeypatch, "guide", config=SMALL) as app:
+            calls = small(monkeypatch, "India won.")
+            a = await app.ask("who won the match yesterday?")
+            assert a.says[0].startswith("That changes from day to day") and (a.lines, calls) == ([], [])
 
     run(go())

@@ -57,6 +57,16 @@
       "say": ["summarize this", "read this aloud", "fix the grammar", "make this shorter", "make this more formal", "translate this to Hindi", "explain this in simple words"]
     },
     {
+      "title": "Notes and lists", "icon": "page", "instant": true,
+      "note": "Plain text files in Documents\\Freefall: open and change them as you like.",
+      "say": ["take a note: the key is under the mat", "read my notes", "add milk, eggs and bread to my shopping list", "what is on my shopping list?", "take milk off my shopping list", "remember to call the bank"]
+    },
+    {
+      "title": "About you", "icon": "bulb", "instant": true,
+      "note": "Kept on this PC while Memory is on. Settings > Privacy shows and clears it.",
+      "say": ["remember that I am vegetarian", "my name is Anna", "what do you know about me?"]
+    },
+    {
       "title": "Ask about the screen", "icon": "eye",
       "say": ["what is on my screen?", "what does this error mean?", "show me where to change the wallpaper"]
     },
@@ -76,6 +86,10 @@
     {
       "title": "Timers and alarms", "icon": "clock", "instant": true,
       "say": ["set a timer for 5 minutes", "set a 20 minute timer for the oven", "wake me up at 6:30", "remind me at 5 pm to call mom", "cancel the timer"]
+    },
+    {
+      "title": "Slides and text style", "icon": "text", "instant": true,
+      "say": ["next slide", "previous slide", "start the slideshow", "make this bold"]
     },
     {
       "title": "Scroll and browse", "icon": "page", "instant": true,

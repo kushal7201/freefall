@@ -67,6 +67,11 @@ _FACTS = [
             r"|what(?:'?s| is) (?:my|the name of (?:my|this)|this) (?:computer|pc|laptop)(?:'?s)?(?: name)?|what(?:'?s| is) my (?:processor|cpu|graphics card|gpu|windows version)",
         ),
         (
+            "screen",
+            r"(?:what(?:'?s| is)|tell me|show(?: me)?|check) (?:my |the |this )?(?:screen|monitor|display)(?:'s)? (?:resolution|size|dimensions)"
+            r"|(?:my )?screen resolution|(?:what|which) resolution (?:is|does|do) (?:my|this|the|i) (?:screen|monitor|display|have)(?: have)?",
+        ),
+        (
             "uptime",
             rf"how long (?:has|have) {_PC} been (?:on|running|up|turned on)|(?:system |computer )?uptime|when did (?:i|{_PC}) (?:last )?(?:start|restart|boot)(?: (?:this|my|the) (?:computer|pc|laptop))?",
         ),
@@ -344,6 +349,37 @@ def specs() -> str:
     return "\n".join(lines)
 
 
+def screen() -> str:
+    if sys.platform != "win32":
+        return "I can only read the screen's size on Windows."
+    import ctypes
+    from ctypes import wintypes
+
+    class Mode(ctypes.Structure):  # DEVMODEW
+        _fields_ = [
+            ("name", wintypes.WCHAR * 32),
+            ("versions", wintypes.WORD * 2),
+            ("size", wintypes.WORD),
+            ("extra", wintypes.WORD),
+            ("fields", wintypes.DWORD),
+            ("place", wintypes.LONG * 4),
+            ("printing", ctypes.c_short * 5),
+            ("form", wintypes.WCHAR * 32),
+            ("log_pixels", wintypes.WORD),
+            ("bits", wintypes.DWORD),
+            ("width", wintypes.DWORD),
+            ("height", wintypes.DWORD),
+            ("flags", wintypes.DWORD),
+            ("hertz", wintypes.DWORD),
+            ("rest", wintypes.DWORD * 8),
+        ]
+
+    mode = Mode(size=ctypes.sizeof(Mode))
+    if not ctypes.windll.user32.EnumDisplaySettingsW(None, -1, ctypes.byref(mode)):  # -1: as it is now
+        return "Windows does not say how large the screen is."
+    return f"{mode.width} × {mode.height} pixels at {mode.hertz} Hz. Say “open display settings” to change it."
+
+
 def uptime() -> str:
     if sys.platform == "win32":
         import ctypes
@@ -370,6 +406,7 @@ _TELL = {
     "address": address,
     "online": online,
     "specs": specs,
+    "screen": screen,
     "uptime": uptime,
 }
 

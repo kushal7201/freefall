@@ -84,6 +84,32 @@ _CLOSE_ALL = re.compile(
 _EMPTY_BIN = re.compile(r"^(?:empty|clear|clean)(?:\s+out)?\s+(?:the\s+|my\s+)?(?:recycle\s+bin|trash|bin)$", re.I)
 
 
+_TOO_SMALL = re.compile(
+    r"^(?:(?:the|this|my)\s+)?(?:text|font|letters|writing|words|page|everything)(?:\s+(?:here|on\s+(?:the|my|this)\s+\w+))?\s+(?:is|are|looks?)\s+(?:way\s+|much\s+)?too\s+(?:small|tiny)$"
+    r"|^i\s+(?:can't|cannot|can\s+not|can\s+hardly)\s+(?:read|see)\s+(?:this|it|that|the\s+text|anything)(?:\s+(?:here|well|properly))?$",
+    re.I,
+)
+_NO_SOUND = re.compile(
+    r"^i\s+(?:can't|cannot|can\s+not|can\s+hardly)\s+hear\s+(?:anything|it|this|that|you|the\s+(?:video|music|sound|song))(?:\s+well)?$",
+    re.I,
+)
+
+
+def _trouble(s: str, app: str | None) -> tuple[Step, ...] | None:
+    """What people say when they cannot read or hear something."""
+    if _TOO_SMALL.match(s):
+        if app and is_browser(app):
+            return (
+                Step("key", "ctrl+="),
+                Step("key", "ctrl+=", then="Made the page larger. Say “zoom out” to go back"),
+            )
+        return (Step("open", "Text size settings"), Step("look", "Here you make the text of every app larger."))
+    if _NO_SOUND.match(s):
+        louder = "Turned the sound on and up. Still nothing? Say “open sound settings” to see where it plays"
+        return (Step("system", "mute off"), Step("system", "volume up 20", then=louder))
+    return None
+
+
 def _places(s: str) -> tuple[Step, ...] | None:
     """Files by their name, the newest one, and what is better done by hand."""
     if m := _LAST_FILE.match(s):
@@ -111,6 +137,92 @@ def _photo(s: str) -> tuple[Step, ...] | None:
         Step("open", "Camera"),
         Step("press", names=("Take Photo", "Take a photo"), then="Took a photo. It is in your Pictures"),
     )
+
+
+_APP_ALONE = {
+    "settings": "Settings",
+    "windows settings": "Settings",
+    "files": "File Explorer",
+    "file explorer": "File Explorer",
+    "store": "Microsoft Store",
+    "app store": "Microsoft Store",
+    "notes": "Sticky Notes",
+    "sticky notes": "Sticky Notes",
+    "word": "Word",
+    "brave": "Brave",
+    "edge": "Microsoft Edge",
+    "outlook": "Outlook",
+    "teams": "Microsoft Teams",
+    "zoom": "Zoom",
+    "slack": "Slack",
+    "mail": "Mail",
+    "email": "Mail",
+    "emails": "Mail",
+    "inbox": "Mail",
+    "photos": "Photos",
+    "calendar": "Calendar",
+    "maps": "Maps",
+    "camera": "Camera",
+    "clock": "Alarms & Clock",
+    "alarms": "Alarms & Clock",
+    "documents": "Documents",
+    "pictures": "Pictures",
+    "videos": "Videos",
+    "music": "Music",
+}
+
+
+def bare_app(text: str) -> str | None:
+    """The app or folder whose name is all that was said ("calendar", "my
+    photos"), where no control of the app in front has that name."""
+    s = re.sub(r"^(?:the|my)\s+|\s+(?:app|folder)$", "", wording(text).strip(" .!?").lower())
+    return _APP_ALONE.get(s)
+
+
+_SLIDES = re.compile(r"\b(?:power\s?point|impress|keynote|slides)\b", re.I)
+_SLIDE_KEYS = (
+    (r"(?:(?:go\s+to|show|move\s+to)\s+)?(?:the\s+)?next\s+slide", "pagedown", "Next slide"),
+    (
+        r"(?:(?:go\s+(?:back\s+)?to|show|move\s+to)\s+)?(?:the\s+)?(?:previous|last)\s+slide|(?:go\s+)?back\s+(?:a|one)\s+slide",
+        "pageup",
+        "Previous slide",
+    ),
+    (
+        r"(?:start|begin|play|run|launch)\s+(?:the\s+|my\s+)?(?:slide\s?show|presentation)(?:\s+from\s+the\s+(?:start|beginning))?|present(?:\s+this)?",
+        "f5",
+        "The slide show runs",
+    ),
+    (
+        r"(?:start|begin|play|run)\s+(?:the\s+|my\s+)?(?:slide\s?show|presentation)\s+(?:from\s+)?(?:here|this\s+slide)",
+        "shift+f5",
+        "The slide show runs from here",
+    ),
+    (
+        r"(?:stop|end|exit|close|leave)\s+(?:the\s+|my\s+)?(?:slide\s?show|presentation)",
+        "escape",
+        "Ended the slide show",
+    ),
+)
+_LOOKS = re.compile(
+    r"^(?:make\s+(?:it|this|that|the\s+(?:text|selection|title|word|line|sentence)|selected\s+text)\s+(?P<a>bold|italic|underlined?)"
+    r"|(?P<b>bold|italici[sz]e|underline)(?:\s+(?:it|this|that|the\s+(?:text|selection)|selected\s+text))?)$",
+    re.I,
+)
+
+
+def _format(s: str, app: str | None) -> tuple[Step, ...] | None:
+    """Slides, and how selected text looks."""
+    if app and _SLIDES.search(app):
+        for pattern, keys, then in _SLIDE_KEYS:
+            if re.fullmatch(pattern, s, re.I):
+                return (Step("key", keys, then=then),)
+    if (m := _LOOKS.match(s)) and app and not re.search(r"\bnote\s?pad\b(?!\+)", app, re.I):
+        look = (m["a"] or m["b"]).lower()[0]
+        # Ctrl+U in a browser shows the source of the page.
+        if look == "u" and is_browser(app):
+            return None
+        return (Step("key", f"ctrl+{look}", then={"b": "Bold", "i": "Italic", "u": "Underlined"}[look]),)
+    return None
 
 
 def writes(steps: tuple[Step, ...]) -> bool:
@@ -182,7 +294,8 @@ def page_for(request: str) -> Page | None:
     for page in pages():
         for phrase in (page.name, *page.also):
             need = set(ground.key_words(phrase))
-            if need and need <= said and (best is None or len(need) > best[0]):
+            # "about" says little: "find something about taxes".
+            if need and need != {"about"} and need <= said and (best is None or len(need) > best[0]):
                 best = (len(need), page)
     return best[1] if best else None
 
@@ -788,10 +901,12 @@ def match(
     return (
         _settings(s)
         or _page(s)
+        or _trouble(s, app)
         or _photo(s)
         or _write(s)
         or _save_as(s, app)
         or _files(s, app)
+        or _format(s, app)
         or _mail(s)
         or _reply(s, app)
         or _message(s, app, table)
