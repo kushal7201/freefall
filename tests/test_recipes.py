@@ -321,3 +321,17 @@ def test_a_message_in_every_order_people_say_it(said):
 )
 def test_no_message_without_an_app_or_without_words(said):
     assert match(said) is None
+
+
+def test_dark_mode_is_one_step_for_a_client_that_switches_it():
+    """Also inside a longer plan, as the model makes one."""
+    can = frozenset({"open", "system"})
+    dark = recipes.match("turn on dark mode", can=can)
+    assert recipes.direct(dark, {"system"}) == dark and len(dark) == 3
+    (one,) = recipes.direct(dark, {"system.theme"})
+    assert (one.do, one.what) == ("system", "theme dark")
+    more = (*recipes.match("turn on light mode", can=can), recipes.Step("open", "Notepad"))
+    assert [(s.do, s.what) for s in recipes.direct(more, {"system.theme"})] == [
+        ("system", "theme light"),
+        ("open", "Notepad"),
+    ]

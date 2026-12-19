@@ -190,6 +190,10 @@ pub trait System {
     /// Text to show the user, if the action has any ("Volume 40%").
     /// `target`: the app window actions are for.
     fn run(&mut self, action: &SystemAction, target: Option<TargetBinding>) -> Result<Option<String>, String>;
+    /// Whether it changes between dark and light colors (`system theme`).
+    fn themes(&self) -> bool {
+        false
+    }
 }
 
 /// A running app with a window, as the user knows it.

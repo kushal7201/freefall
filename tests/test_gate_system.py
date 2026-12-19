@@ -26,6 +26,7 @@ RUNS = [
     "system screenshot",
     "system lock",
     "system battery",
+    "system theme dark",
     'system timer 60 "delete the files"',
     "system timer cancel",
 ]

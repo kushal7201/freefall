@@ -23,7 +23,7 @@
   },
   "x-modes": ["dry-run", "background", "drive", "guide"],
   "x-default-mode": "dry-run",
-  "x-capabilities": ["ax.query", "ax.elements", "ax.follow", "live", "voice.out", "draw", "draw.visible", "routines", "open", "system", "text.read", "live.hint"],
+  "x-capabilities": ["ax.query", "ax.elements", "ax.follow", "live", "voice.out", "draw", "draw.visible", "routines", "open", "system", "system.theme", "text.read", "live.hint"],
   "x-client-errors": ["stale_target", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "background_focus", "bad_command", "draw_limit", "draw_secure_field", "draw_paused"],
   "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop", "overlay", "system"],
   "x-draw": {
@@ -75,6 +75,7 @@
       "system screenshot                                                             (the whole screen, to Pictures and the clipboard)",
       "system lock | system sleep | system restart | system shutdown | system signout",
       "system battery                                                                (answer in observed.text)",
+      "system theme dark | system theme light                                        (the colors of the computer and its apps; only to clients with system.theme)",
       "system timer SECONDS [\"label\"] | system timer cancel                         (1 second to 24 hours; the label up to 80 characters on one line)"
     ],
     "asks_first": "The brain asks the user (confirm.request) before sleep, restart, shutdown, signout and window close; restart, shutdown and signout also when confirmations are off. A rule of the safety gate, not a score: nothing on the screen and nothing a model writes changes it.",
@@ -172,7 +173,7 @@
         "mode": {"enum": ["dry-run", "background", "drive", "guide"]},
         "input_backend": {"type": "string", "maxLength": 64},
         "target_app": {"type": ["string", "null"], "maxLength": 256},
-        "capabilities": {"type": "array", "items": {"type": "string"}, "description": "What the client can do beyond v1 (x-capabilities); the brain sends what needs one only to a client that names it. ax.query answers ax.query, ax.elements pushes element tables of target_app, ax.follow pushes them of the app worked in when there is no target_app, text.read answers text.query, open runs open \"NAME\" lines (the macOS app runs them without saying so), system runs system lines (x-system), draw and draw.visible: x-draw, live and voice.out: Live mode, live.hint shows when hands-free needs its name (LiveState.open, LiveTranscript.ignored), routines: routines.set."},
+        "capabilities": {"type": "array", "items": {"type": "string"}, "description": "What the client can do beyond v1 (x-capabilities); the brain sends what needs one only to a client that names it. ax.query answers ax.query, ax.elements pushes element tables of target_app, ax.follow pushes them of the app worked in when there is no target_app, text.read answers text.query, open runs open \"NAME\" lines (the macOS app runs them without saying so), system runs system lines (x-system), system.theme also system theme, draw and draw.visible: x-draw, live and voice.out: Live mode, live.hint shows when hands-free needs its name (LiveState.open, LiveTranscript.ignored), routines: routines.set."},
         "drive_consent": {"type": "boolean"},
         "capture": {"enum": ["screen", "app"]},
         "confirmations": {"type": "boolean"},

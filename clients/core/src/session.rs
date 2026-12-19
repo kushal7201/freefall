@@ -543,6 +543,7 @@ impl<T: Transport> Client<T> {
             (cap::AX_FOLLOW, self.follows()),
             (cap::OPEN, x.launcher.is_some()),
             (cap::SYSTEM, x.system.is_some()),
+            (cap::SYSTEM_THEME, x.system.as_ref().is_some_and(|s| s.themes())),
             (cap::TEXT_READ, reads),
             (cap::DRAW, self.cfg.draw),
             (cap::DRAW_VISIBLE, self.cfg.draw && self.cfg.draw_visible && !bound),

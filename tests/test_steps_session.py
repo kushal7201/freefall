@@ -11,7 +11,7 @@ import pytest
 import screens as S
 from freefall.providers import ollama_local
 from freefall.providers.base import ProviderError, StreamTiming
-from pc_client import pc
+from pc_client import CAPABILITIES, pc
 
 SMALL = dict(provider="ollama:tiny:1b")
 
@@ -279,6 +279,25 @@ def test_a_command_that_comes_back_for_a_question_is_asked_again(monkeypatch):
             small(monkeypatch, "answer", "talk")
             b = await app.ask("what is the capital of Australia?")
             assert b.state == "done" and b.note not in ("talk", "answer", "")
+
+    run(go())
+
+
+def test_dark_mode_needs_no_settings_where_the_app_switches_it(monkeypatch):
+    """Two of the user's own settings and a word to the windows: at once, and
+    no page to wait for."""
+
+    async def go():
+        async with pc(monkeypatch, config=SMALL, capabilities=[*CAPABILITIES, "system.theme"]) as app:
+            small(monkeypatch, "turn on dark mode")
+            for said, line in (
+                ("turn on dark mode", "system theme dark"),
+                ("dark mode off karo", "system theme light"),
+                ("डार्क मोड चालू करो", "system theme dark"),
+            ):
+                a = await app.ask(said)
+                assert (a.lines, a.state, a.confirms) == ([line], "done", []), said
+                assert a.note == ("Dark mode is on" if line.endswith("dark") else "Light mode is on")
 
     run(go())
 

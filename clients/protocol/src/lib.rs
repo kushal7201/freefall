@@ -110,6 +110,8 @@ pub mod cap {
     pub const OPEN: &str = "open";
     /// Runs `system ...` lines.
     pub const SYSTEM: &str = "system";
+    /// Runs `system theme dark|light`.
+    pub const SYSTEM_THEME: &str = "system.theme";
     /// Answers `text.query`.
     pub const TEXT_READ: &str = "text.read";
     pub const DRAW: &str = "draw";
@@ -123,12 +125,13 @@ pub mod cap {
 
 /// Everything a Rust client may advertise. What a session sends depends on
 /// its backends and scope.
-pub const CAPABILITIES: [&str; 11] = [
+pub const CAPABILITIES: [&str; 12] = [
     cap::AX_QUERY,
     cap::AX_ELEMENTS,
     cap::AX_FOLLOW,
     cap::OPEN,
     cap::SYSTEM,
+    cap::SYSTEM_THEME,
     cap::TEXT_READ,
     cap::DRAW,
     cap::DRAW_VISIBLE,

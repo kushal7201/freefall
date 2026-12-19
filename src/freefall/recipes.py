@@ -338,18 +338,34 @@ _NOT_DARK = re.compile(
 )
 
 
-def _dark(s: str) -> tuple[Step, ...] | None:
-    if m := _NOT_DARK.match(s):
-        dark = (m["way"] or m["way2"]).lower() == "light"
-    elif m := _DARK.match(s):
-        dark = m["way"].lower() == "dark"
-    else:
-        return None
+def _in_settings(dark: bool) -> tuple[Step, ...]:
+    """Dark mode where the client cannot switch it itself."""
     return (
         Step("open", "Colors settings"),
         Step("press", names=("Choose your color", "Choose your mode", "Choose your default app mode")),
         Step("press", names=("Dark" if dark else "Light",)),
     )
+
+
+def _dark(s: str) -> tuple[Step, ...] | None:
+    if m := _NOT_DARK.match(s):
+        return _in_settings((m["way"] or m["way2"]).lower() == "light")
+    if m := _DARK.match(s):
+        return _in_settings(m["way"].lower() == "dark")
+    return None
+
+
+def direct(steps: tuple[Step, ...], capabilities: frozenset[str] | set[str]) -> tuple[Step, ...]:
+    """The same job with what this client does by itself, without opening
+    Settings for it."""
+    if "system.theme" in capabilities:
+        for dark in (True, False):
+            long = _in_settings(dark)
+            for i in range(len(steps) - len(long) + 1):
+                if steps[i : i + len(long)] == long:
+                    now = Step("system", f"theme {'dark' if dark else 'light'}", then=steps[i + len(long) - 1].then)
+                    return direct((*steps[:i], now, *steps[i + len(long) :]), capabilities)
+    return steps
 
 
 def _switch(s: str) -> tuple[Step, ...] | None:

@@ -41,7 +41,7 @@ With no model chosen, the engine uses one that is installed in
 
 - **Gemma 4 E2B** (`gemma4:e2b-it-qat`, 4.3 GB, for 14 GB of memory and more)
   understands what is meant, in Hindi and other languages too. Of 56 requests
-  the way people say them it got 42 right, the small one 29.
+  the way people say them it got 41 right, the small one 24; neither did harm.
 - **`LiquidAI/lfm2.5-1.2b-instruct:q4_0`** (695 MB) runs on any laptop.
 
 A computer with 12 GB takes Gemma without its eyes and ears, which Freefall does

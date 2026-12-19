@@ -305,6 +305,8 @@ fn system(action: &SystemAction, done: bool) -> String {
         SystemAction::Timer { .. } => ("Setting a timer", "Set a timer"),
         SystemAction::TimerCancel => ("Cancelling the timer", "Cancelled the timer"),
         SystemAction::Battery => ("Checking the battery", "Checked the battery"),
+        SystemAction::Theme { dark: true } => ("Turning on dark mode", "Dark mode is on"),
+        SystemAction::Theme { dark: false } => ("Turning on light mode", "Light mode is on"),
     };
     if done { then } else { now }.into()
 }

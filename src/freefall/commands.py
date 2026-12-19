@@ -129,6 +129,7 @@ SYSTEM_WORDS = {
     "mute": ("on", "off", "toggle"),
     "media": ("play", "next", "previous", "stop"),
     "window": ("minimize", "maximize", "restore", "close", "left", "right", "next", "screenshot"),
+    "theme": ("dark", "light"),  # to a client with system.theme
 }
 SYSTEM_PLAIN = ("desktop", "screenshot", "lock", "sleep", "restart", "shutdown", "signout", "battery")
 SYSTEM_STEP = 10  # percent points of an up or down without a number

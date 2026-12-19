@@ -115,7 +115,7 @@ pub enum Line {
 /// system desktop                       system screenshot
 /// system lock | sleep | restart | shutdown | signout
 /// system timer SECONDS "label"         system timer cancel
-/// system battery
+/// system battery                       system theme dark|light
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SystemAction {
@@ -140,6 +140,10 @@ pub enum SystemAction {
     },
     TimerCancel,
     Battery,
+    /// The colors of the computer and its apps.
+    Theme {
+        dark: bool,
+    },
 }
 
 /// Percent points, 0 to 100.
@@ -281,6 +285,11 @@ fn system(rest: &str) -> Result<SystemAction, String> {
             }),
             1,
         ),
+        "theme" => match arg {
+            Some("dark") => (SystemAction::Theme { dark: true }, 1),
+            Some("light") => (SystemAction::Theme { dark: false }, 1),
+            _ => return Err("theme is dark or light".into()),
+        },
         "timer" if arg == Some("cancel") => (SystemAction::TimerCancel, 1),
         "timer" => {
             let seconds = u32::try_from(int(arg)?)
@@ -726,6 +735,8 @@ mod tests {
             ("System Window Close", S::Window(WindowMove::Close)),
             ("system window screenshot", S::Window(WindowMove::Screenshot)),
             ("system desktop", S::ShowDesktop),
+            ("system theme dark", S::Theme { dark: true }),
+            ("system theme light", S::Theme { dark: false }),
             ("system screenshot", S::Screenshot),
             ("system lock", S::Lock),
             ("system timer cancel", S::TimerCancel),

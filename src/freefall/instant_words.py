@@ -29,6 +29,8 @@ _SYSTEM = {
     "shutdown": ("shut down the computer", "Shutting down"),
     "signout": ("sign out", "Signing out"),
     "battery": ("check the battery", "Checked the battery"),
+    "theme dark": ("turn on dark mode", "Dark mode is on"),
+    "theme light": ("turn on light mode", "Light mode is on"),
     "timer cancel": ("cancel the timer", "Timer cancelled"),
 }
 _KEYS = {

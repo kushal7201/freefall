@@ -46,6 +46,7 @@ use windows::Win32::System::Ole::{
     CF_DIB, SafeArrayAccessData, SafeArrayGetLBound, SafeArrayGetUBound, SafeArrayGetVartype, SafeArrayUnaccessData,
 };
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS, SetSuspendState};
+use windows::Win32::System::Registry::{HKEY_CURRENT_USER, REG_DWORD, RegSetKeyValueW};
 use windows::Win32::System::Rpc::{RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE};
 use windows::Win32::System::Shutdown::{
     EWX_HYBRID_SHUTDOWN, EWX_LOGOFF, EWX_REBOOT, EWX_SHUTDOWN, EXIT_WINDOWS_FLAGS, ExitWindowsEx, LockWorkStation,
@@ -69,11 +70,11 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GA_ROOTOWNER, GWL_STYLE, GetAncestor, GetCursorPos, GetForegroundWindow, GetLastActivePopup, GetSystemMetrics,
-    GetWindowLongPtrW, GetWindowRect, IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible, IsZoomed, PostMessageW,
-    SHOW_WINDOW_CMD, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_MAXIMIZE,
-    SW_MINIMIZE, SW_RESTORE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
-    SetForegroundWindow, SetWindowPos, ShowWindowAsync, WM_CLOSE, WS_CAPTION, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
-    WS_THICKFRAME,
+    GetWindowLongPtrW, GetWindowRect, HWND_BROADCAST, IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
+    PostMessageW, SHOW_WINDOW_CMD, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    SMTO_ABORTIFHUNG, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOOWNERZORDER,
+    SWP_NOSIZE, SWP_NOZORDER, SendMessageTimeoutW, SetForegroundWindow, SetWindowPos, ShowWindowAsync, WM_CLOSE,
+    WM_SETTINGCHANGE, WS_CAPTION, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_THICKFRAME,
 };
 use windows::core::{BSTR, GUID, PCWSTR, w};
 
@@ -141,12 +142,55 @@ impl System for WinSystem {
             SystemAction::ShutDown => leave(EWX_SHUTDOWN | EWX_HYBRID_SHUTDOWN, "Shutting down")?,
             SystemAction::SignOut => leave(EWX_LOGOFF, "Signing out")?,
             SystemAction::Battery => battery()?,
+            SystemAction::Theme { dark } => set_theme(*dark)?,
             SystemAction::Timer { .. } | SystemAction::TimerCancel => {
                 return Err("bad_command: timers run in the engine, not here".into());
             }
         };
         Ok(Some(text))
     }
+
+    fn themes(&self) -> bool {
+        true
+    }
+}
+
+/// Settings > Personalization > Colors, "Choose your color": two values of the
+/// user's own, and a word to every window that they changed. At once, also
+/// where the Settings app takes seconds to come up.
+fn set_theme(dark: bool) -> Result<String, String> {
+    let light = u32::from(!dark);
+    for name in [w!("SystemUsesLightTheme"), w!("AppsUseLightTheme")] {
+        // SAFETY: the names are constants, and the value is the four bytes of
+        // a local that outlives the call.
+        let set = unsafe {
+            RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
+                name,
+                REG_DWORD.0,
+                Some(std::ptr::from_ref(&light).cast()),
+                size_of::<u32>() as u32,
+            )
+        };
+        set.ok().map_err(|e| refused("Windows did not change its colors", &e))?;
+    }
+    // Not waited for: some window always takes its time.
+    std::thread::spawn(|| {
+        // SAFETY: the text is a constant; a window that hangs is passed over.
+        unsafe {
+            SendMessageTimeoutW(
+                HWND_BROADCAST,
+                WM_SETTINGCHANGE,
+                WPARAM(0),
+                LPARAM(w!("ImmersiveColorSet").as_ptr() as isize),
+                SMTO_ABORTIFHUNG,
+                500,
+                None,
+            )
+        };
+    });
+    Ok(if dark { "Dark mode is on" } else { "Light mode is on" }.into())
 }
 
 /// An error for the user: what happened, in Windows' own words and with its

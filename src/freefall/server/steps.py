@@ -657,6 +657,7 @@ async def run(s, t, steps: tuple[Step, ...] | None, *, user: bool = False, decid
                 await s.label("Thinking")
                 steps = await _planned(doer, s, t)
                 words = not steps
+            steps = recipes.direct(steps, s.capabilities)
             for step in steps:
                 await doer.do(step)
             if question := await doer.asks():
