@@ -65,8 +65,13 @@ def test_the_load_ahead_in_the_app_asks_for_the_same_numbers():
 
     rust = Path(__file__).parent.parent / "clients/windows/src/services/ollama.rs"
     text = rust.read_text(encoding="utf-8")
-    for key, value in ollama_local.OPTIONS.items():
-        assert f'"{key}": {value}' in text.replace("4_096", "4096"), key
+    small, large = ollama_local.OPTIONS["num_batch"], ollama_local.LARGE_BATCH
+    assert f"let batch = if in_words(model) {{ {large} }} else {{ {small} }};" in text
+    assert f'"num_ctx": {ollama_local.OPTIONS["num_ctx"]}, "num_batch": batch' in text
+    assert f'KEEP_LARGE: &str = "{ollama_local.KEEP_LARGE}"' in text
+    assert f'KEEP_ALIVE: &str = "{ollama_local.KEEP_ALIVE}"' in text
+    for name in ollama_local._IN_WORDS:
+        assert f'starts_with("{name}")' in text, "both know the same models"
 
 
 def test_a_model_that_knows_no_thinking_switch_is_asked_without_it(monkeypatch):
@@ -131,3 +136,13 @@ def test_only_an_ollama_model_is_small():
     assert ollama_local.small("ollama:LiquidAI/lfm2.5-1.2b-instruct:q4_0") == "LiquidAI/lfm2.5-1.2b-instruct:q4_0"
     assert ollama_local.small("openai:gpt") is None and ollama_local.small("ollama:") is None
     assert ollama_local.root(Config()) == "http://127.0.0.1:11434"
+
+
+def test_a_model_without_a_running_state_reads_in_larger_pieces_and_in_words_only():
+    for name in ("freefall/gemma4-e2b:text", "gemma4:e2b-it-qat", "Gemma4:E2B"):
+        assert ollama_local.in_words(name) and ollama_local.options(name)["num_batch"] == ollama_local.LARGE_BATCH
+        # It takes most of a minute to come back from a hard disk.
+        body = ollama_local.OllamaLocal(name, Config()).payload([], 10)
+        assert body["keep_alive"] == ollama_local.KEEP_LARGE != ollama_local.KEEP_ALIVE
+    assert not ollama_local.in_words("gemma4:26b")
+    assert ollama_local.options("LiquidAI/lfm2.5-1.2b-instruct:q4_0") == ollama_local.OPTIONS

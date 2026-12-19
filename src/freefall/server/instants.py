@@ -15,7 +15,7 @@ import contextlib
 import time
 from dataclasses import dataclass, field
 
-from .. import ground, instant, instant_words, today
+from .. import ground, heard, instant, instant_words, phrases, today
 from ..brain.loop import global_shortcut
 from ..commands import parse_line
 from ..instant import Intent, InstantError
@@ -193,6 +193,28 @@ async def _one(s, step: Intent, *, user: bool, decider, moved: bool) -> Ran:
             return again
         if step.maybe:
             raise Handoff
+        if user and (again := await _like(s, step, ran, user=user, decider=decider)) is not None:
+            return again
+    return ran
+
+
+async def _like(s, step: Intent, ran: Ran, *, user: bool, decider) -> Ran | None:
+    """Nothing is called that. An app that is known and sounds just like it is
+    opened ("open bhaag sahab"); one that is only near is asked about."""
+    from .steps import DO_YOU_MEAN
+
+    t = s.tasks.get(s.current)
+    if (found := s.meant(t.title) or s.meant(s.wants(t))) is None:
+        return None
+    meant, far = found
+    steps = phrases.match(meant, can=s.instant_can, platform=s.platform, app=s.working_app)
+    same = far <= heard.SAME and steps is not None and len(steps) == 1 and steps[0].kind == "open"
+    if same and steps[0].text.lower() != step.text.lower():
+        again = await _one(s, steps[0], user=user, decider=decider, moved=False)
+        again.timings = ran.timings + again.timings
+        return again
+    s.guessed(meant)
+    ran.why = f"{ran.why.split(' Similar names:')[0].rstrip('.')}. {DO_YOU_MEAN.format(meant)}"
     return ran
 
 

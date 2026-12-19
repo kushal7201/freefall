@@ -241,7 +241,7 @@ def test_a_plan_that_makes_no_sense_is_not_started(monkeypatch):
             small(monkeypatch, "type I love you\npress enter")
             a = await app.ask("sort my photos by year")
             assert a.lines == [] and a.state == "stopped"
-            assert a.errors[0][1].startswith("The small model on this computer could not plan that.")
+            assert a.errors[0][1].startswith("I did not understand “sort my photos by year”")
 
     run(go())
 
@@ -257,10 +257,28 @@ def test_a_question_is_answered_and_the_next_one_may_lean_on_it(monkeypatch):
             assert a.note == "Canberra is the capital of Australia."
             await app.ask("and of New Zealand?")
             assert seen[1][-3:] == [
-                "Question: what is the capital of Australia?",
+                "Question: what is the capital of Australia?\n(Reply in full sentences.)",
                 "Canberra is the capital of Australia.",
-                "Question: and of New Zealand?",
+                "Question: and of New Zealand?\n(Reply in full sentences.)",
             ]
+
+    run(go())
+
+
+def test_a_command_that_comes_back_for_a_question_is_asked_again(monkeypatch):
+    """ "talk" is what the model writes for a request that wants words, and it
+    was shown as the answer."""
+
+    async def go():
+        async with pc(monkeypatch, config=SMALL) as app:
+            seen = []
+            small(monkeypatch, "talk", "Canberra is the capital of Australia.", seen=seen)
+            a = await app.ask("what is the capital of Australia?")
+            assert a.note == "Canberra is the capital of Australia." and len(seen) == 2
+            assert not any("talk" in line for line in a.lines)
+            small(monkeypatch, "answer", "talk")
+            b = await app.ask("what is the capital of Australia?")
+            assert b.state == "done" and b.note not in ("talk", "answer", "")
 
     run(go())
 
@@ -472,7 +490,7 @@ def test_a_remark_gets_a_reply_and_no_plan(monkeypatch):
             small(monkeypatch, "How about a walk?", seen=seen)
             a = await app.ask("I am bored")
             assert a.lines == ['answer "How about a walk?" @text'] and a.state == "done"
-            assert seen[0][-1] == 'Question: I say to you: "I am bored". What do you say back?'
+            assert seen[0][-1].startswith('Question: I say to you: "I am bored". What do you say back?\n')
 
     run(go())
 
@@ -484,7 +502,7 @@ def test_something_named_without_a_verb_is_answered(monkeypatch):
             small(monkeypatch, "Paris", seen=seen)
             a = await app.ask("capital of France")
             assert a.lines == ['answer "Paris" @text'] and a.state == "done"
-            assert seen[0][-1] == "Question: Tell me: capital of France"
+            assert seen[0][-1] == "Question: Tell me: capital of France\n(Reply in full sentences.)"
 
     run(go())
 
@@ -604,11 +622,14 @@ def test_what_the_user_tells_is_remembered_by_the_app(monkeypatch):
             assert (await app.ask("what is my name?")).says == ["You are Anna."]
             assert seen == [], "no model so far"
             await app.ask("what should I cook tonight?")
-            assert seen[-1][-1] == "Question: I am vegetarian; my name is Anna. what should I cook tonight?"
+            assert (
+                seen[-1][-1]
+                == "Question: I am vegetarian; my name is Anna. what should I cook tonight?\n(Reply in full sentences.)"
+            )
             mine = await app.ask("what is my favourite food?")
             assert mine.says[0].startswith("You have not told me.") and len(seen) == 1, "a model makes one up"
             await app.ask("why is the sky blue?")
-            assert seen[-1][-1] == "Question: why is the sky blue?"
+            assert seen[-1][-1] == "Question: why is the sky blue?\n(Reply in full sentences.)"
 
     run(go())
 

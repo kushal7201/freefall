@@ -22,7 +22,7 @@ from functools import lru_cache
 from importlib import resources
 from urllib.parse import quote
 
-from . import ground, instant, sites
+from . import ground, instant, phrases, sites
 from .commands import MAX_TIMER_S, element_dialog
 from .instant import is_browser
 from .spoken import wording
@@ -46,6 +46,7 @@ class Step:
     mail    let the model write an email that says `what` to `text`, and open
             it as a draft
     close   close the dialog the job worked in, unless it says something
+    shut    close the app called `what`, when it is open
     look    nothing is left to do but to show: `what` is said
     """
 
@@ -81,6 +82,11 @@ _CLOSE_ALL = re.compile(
     r"^(?:close|quit|exit|kill)\s+(?:all|everything|every)(?:\s+(?:of\s+)?(?:(?:my|the)\s+)?(?:open\s+)?(?:windows?|apps?|programs?))?$",
     re.I,
 )
+# "Close Chrome". "Close this window" and the app in front are instant (phrases.py).
+_CLOSE_APP = re.compile(
+    r"^(?:close|quit|exit|kill|end|terminate|shut(?:\s+down)?)\s+(?:the\s+|my\s+)?(?P<name>[\w][\w .+&'-]{1,40}?)(?:\s+(?:app|application|program|browser|window))?$",
+    re.I,
+)
 _EMPTY_BIN = re.compile(r"^(?:empty|clear|clean)(?:\s+out)?\s+(?:the\s+|my\s+)?(?:recycle\s+bin|trash|bin)$", re.I)
 
 
@@ -110,6 +116,15 @@ def _trouble(s: str, app: str | None) -> tuple[Step, ...] | None:
     return None
 
 
+def _running(name: str) -> str | None:
+    """The app called `name`, when that is the name of one."""
+    said = " ".join(name.lower().split())
+    if said in phrases.APPS or said in _APP_ALONE:
+        return _APP_ALONE.get(said, name.strip())
+    site = sites.site(said)
+    return site.name if site else None
+
+
 def _places(s: str) -> tuple[Step, ...] | None:
     """Files by their name, the newest one, and what is better done by hand."""
     if m := _LAST_FILE.match(s):
@@ -118,6 +133,8 @@ def _places(s: str) -> tuple[Step, ...] | None:
     if (m := _FIND_FILE.match(s)) and not _NO_FILE.match(m["name"]):
         name = re.sub(r"\s+(?:file|document|folder)$", "", m["name"].strip(), flags=re.I)
         return (Step("open", f"files called {name}", then=f"Looking for “{name}” in your folders"),)
+    if (m := _CLOSE_APP.match(s)) and (name := _running(m["name"])):
+        return (Step("shut", name),)
     if _CLOSE_ALL.match(s):
         tip = (
             "I close one window at a time, so nothing unsaved is lost. Say “close this window”, or “show the desktop” "
@@ -343,6 +360,11 @@ def _switch(s: str) -> tuple[Step, ...] | None:
     on = bool(m["on"]) if m["what"] else m["way"].lower() == "on"
     found = page_with(what)
     if found is None:
+        # "Turn on the hotspot": its switch has a name nobody says.
+        if " ".join(ground.key_words(what)) in {" ".join(ground.key_words(b)) for b in _BARE} and (
+            page := page_for(what)
+        ):
+            return (Step("open", page.open), Step("look", f"Here you turn {what} {'on' if on else 'off'}."))
         return None
     page, name = found
     return (Step("open", page.open), Step("switch", names=(name,), on=on))
@@ -453,7 +475,7 @@ _WRITE_IN = re.compile(
     re.I,
 )
 _OPEN_WRITE = re.compile(
-    r"^(?:open|start|launch)\s+(?:the\s+)?(?P<app>[\w][\w .+-]{1,40}?)(?:\s+app)?(?:\s+and\s+then|\s+and|\s+then|,)\s+"
+    r"^(?:open|start|launch)\s+(?:the\s+|an?\s+(?:new\s+|blank\s+|empty\s+)+)?(?P<app>[\w][\w .+-]{1,40}?)(?:\s+app)?(?:\s+and\s+then|\s+and|\s+then|,)\s+"
     r"(?:write|draft|compose|create|make|generate)\s+(?P<what>.+)$",
     re.I,
 )
@@ -465,7 +487,9 @@ _WRITE_HERE = re.compile(
 
 def composes(what: str) -> bool:
     """`what` is something to come up with, not the very words to type."""
-    return bool(re.match(rf"(?:me\s+)?(?:an?|some|the|two|three|four|five|ten|\d+|my)?\s*{_THING}", what, re.I))
+    return bool(re.match(r"(?:something\s+|a\s+few\s+lines\s+)?about\s+\w", what, re.I)) or bool(
+        re.match(rf"(?:me\s+)?(?:an?|some|the|two|three|four|five|ten|\d+|my)?\s*{_THING}", what, re.I)
+    )
 
 
 # "write hello in Notepad": words to type as they are. Anything that could be
@@ -541,6 +565,14 @@ _FOLDER = re.compile(
     r"[\"']?(?P<name>[^\"'\\/:*?<>|]{1,80}?)[\"']?(?:\s+(?:in|on|inside|under)\s+(?:the\s+|my\s+)?(?P<where>[\w][\w -]{1,40}?)(?:\s+folder)?)?$",
     re.I,
 )
+_NEW_TAB = re.compile(
+    r"^(?:(?:open|make|create|start|get|give\s+me)\s+)?(?:me\s+)?(?:an?(?:other)?\s+|the\s+)?(?:new\s+)?(?:browser\s+)?tab$",
+    re.I,
+)
+_NEW_FOLDER = re.compile(
+    r"^(?:make|create|add|new)\s+(?:me\s+)?(?:an?\s+)?(?:new\s+)?folder(?:\s+(?:in|on|inside|under)\s+(?:the\s+|my\s+)?(?P<where>[\w][\w -]{1,40}?)(?:\s+folder)?)?$|^new\s+folder$",
+    re.I,
+)
 _RENAME = re.compile(
     r"^rename\s+(?:this|it|that|the\s+selected|the)\s*(?:file|folder|item)?\s+(?:to|as)\s+[\"']?(?P<name>[^\"'\\/:*?<>|]{1,100}?)[\"']?$",
     re.I,
@@ -567,6 +599,14 @@ def _files(s: str, app: str | None) -> tuple[Step, ...] | None:
         name = m["name"].strip()
         then = f"Made the folder “{name}”" + (f" in {where[0].upper()}{where[1:]}" if head else "")
         return (*head, Step("key", "ctrl+shift+n"), Step("type", text=name), _enter(then))
+    if _NEW_TAB.match(s) and "tab" != s.lower() and not (app and is_browser(app)):
+        return (Step("open", "browser"), Step("key", "ctrl+t", then="Opened a new tab"))
+    if m := _NEW_FOLDER.match(s):
+        where = (
+            m["where"] if m["where"] and m["where"].lower() not in ("here", "this") else "" if explorer else "Desktop"
+        )
+        head = (Step("open", where[0].upper() + where[1:]),) if where else ()
+        return (*head, Step("key", "ctrl+shift+n", then="Made a new folder. Type its name and press Enter"))
     if (m := _RENAME.match(s)) and explorer:
         name = m["name"].strip()
         return (Step("key", "f2"), Step("type", text=name), _enter(f"Renamed it to “{name}”"))
@@ -627,7 +667,77 @@ _ANY_MUSIC = re.compile(
 )
 
 
+# "Open a YouTube tutorial for an AI engineer course", "show me videos about
+# gardening", "YouTube lofi beats".
+_KINDS = (
+    r"tutorials?|videos?|lectures?|lessons?|courses?|classes|class|trailers?|playlists?|documentar(?:y|ies)|podcasts?|reviews?|interviews?"
+    r"|songs?|movies?|films?|shorts|clips?|episodes?|highlights"
+)
+_SHOWS = (
+    r"(?P<verb>open(?:\s+up)?|show|find|search(?:\s+for)?|get|give|start|play|watch|put\s+on|look\s+(?:for|up)|see)"
+)
+_SOME = r"(?:me\s+)?(?:(?P<one>an?|one|the)\s+|some\s+|any\s+|a\s+few\s+)?(?:(?:good|best|nice|new|latest|short|full|free)\s+)*"
+_TUBE = r"you\s?tube"
+_ABOUT = r"(?:for|on|of|about|to|by|from|explaining|regarding|related\s+to|with|called|named|titled)"
+_VIDEO = (
+    # a YouTube tutorial for X; a tutorial about X (on YouTube)
+    re.compile(
+        rf"^{_SHOWS}\s+{_SOME}(?:{_TUBE}\s+(?P<kind>{_KINDS})|(?P<kind2>tutorials?|videos?|lectures?|documentar(?:y|ies)|trailers?))\s+{_ABOUT}\s+"
+        rf"(?P<what>.+?)(?:\s+(?:on|from|in)\s+{_TUBE})?$",
+        re.I,
+    ),
+    # an X tutorial on YouTube
+    re.compile(rf"^{_SHOWS}\s+{_SOME}(?P<what>.+?)\s+(?P<kind>{_KINDS})\s+(?:on|from|in)\s+{_TUBE}$", re.I),
+    # X on YouTube; find and play have their own rules
+    re.compile(rf"^(?P<verb>open|show|see|get|start)\s+{_SOME}(?P<what>.+?)\s+(?:on|from|in)\s+{_TUBE}$", re.I),
+    # (open) YouTube X
+    re.compile(rf"^(?P<verb>(?:open\s+|go\s+to\s+)?){_TUBE}\s+(?:for\s+)?(?P<what>.+)$", re.I),
+)
+_NO_VIDEO = re.compile(
+    r"^(?:and\b|then\b|,|(?:app|website|web\s?site|site|settings?|studio|music|premium|kids|history|home(?:\s?page)?|page|channel|account|subscriptions?|library"
+    r"|shorts|in|on|with|please|now|here|it|this|that|is|not|search|type|write|play|app\s.*|in\s.*)$)",
+    re.I,
+)
+
+
+def _videos(s: str) -> tuple[Step, ...] | None:
+    """Videos about something: the results, and for one video the first that fits."""
+    for pattern in _VIDEO:
+        m = pattern.match(s)
+        if not m:
+            continue
+        found = m.groupdict()
+        what = re.sub(r"^(?:an?|the)\s+", "", found["what"].strip(" .,"), flags=re.I)
+        if not what or len(what) > 100 or _NO_VIDEO.match(what) or _PLAYER.match(what):
+            return None
+        kind = (found.get("kind") or found.get("kind2") or "").lower()
+        words = set(ground.key_words(what))
+        tell = kind and not kind.startswith(("video", "clip")) and not set(ground.key_words(kind)) <= words
+        query = f"{what} {kind}" if tell else what
+        one = (
+            kind
+            and not kind.endswith("s")
+            and found["verb"].lower().split()[0] in ("open", "play", "watch", "start", "put")
+        )
+        address = sites.fill(sites.site("YouTube").search, q=query)
+        if address is None:
+            return None
+        then = f"Here is what YouTube has for “{query}”"
+        return (Step("open", address), Step("pick", query)) if one else (Step("open", address, then=then),)
+    return None
+
+
+_OPEN_AND_PLAY = re.compile(
+    rf"^(?:open|go\s+to|launch|start)\s+{_TUBE}\s*(?:,|\band\b|\bthen\b)\s*(?:then\s+)?(?:play|watch|start|put(?:\s+on)?)\s+(?P<what>.+)$",
+    re.I,
+)
+
+
 def _play(s: str, app: str | None) -> tuple[Step, ...] | None:
+    if m := _OPEN_AND_PLAY.match(s):
+        s = f"play {m['what']} on YouTube"
+    if found := _videos(s):
+        return found
     if _ANY_MUSIC.match(s):
         s = "play popular music mix"
     m = _PLAY.match(s)
@@ -717,6 +827,8 @@ _MESSAGE_FIELD = ("Type a message", "Message", "Write a message", "Type a reply"
 
 def _who_what(rest: str, table) -> tuple[str, str] | None:
     """(who, what) of "mom I am late"."""
+    if said := re.match(r"(?P<who>.{1,40}?)\s+(?:saying|that\s+says)(?:\s+that)?\s+(?P<what>.+)$", rest, re.I):
+        return said["who"], said["what"]
     # The name of a chat that shows beats any guess where the name ends.
     words = rest.split()
     for n in range(min(4, len(words) - 1), 0, -1):
@@ -941,6 +1053,8 @@ def named(text: str, table) -> Step | None:
     if len(s.split()) <= 3 and (found := ground.find(s, table)) is not None and found.score >= 0.97:
         if element_dialog(found.el) or found.el.get("layer"):
             return Step("press", names=(found.name,))
+    if re.fullmatch(r"(?:log|sign)\s+me\s+in", s, re.I):
+        s = "click sign in"
     if m := _PRESSES.match(s):
         found = ground.find(m["what"], table)
         if found is not None or not _SEVERAL.search(m["what"]):

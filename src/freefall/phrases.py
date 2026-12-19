@@ -24,7 +24,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, replace
 
-from . import instant, sites
+from . import instant, misheard, sites
 from .act.keys import parse_combo
 from .commands import MAX_TIMER_LABEL, MAX_TIMER_S, quote
 from .instant import Intent, is_browser
@@ -143,7 +143,7 @@ _LEVELS = {
         for p in (
             rf"(?:(?:make|turn|play) (?:it|this|that|{_VOLUME}|{_MY}music) )?(?:(?P<much>{_BIT}|{_LOT}) )?"
             rf"(?P<way>louder|quieter|softer)(?: (?P<tail>{_BIT}|{_LOT}))?",
-            rf"(?:(?:it|that|this|{_VOLUME}|{_MY}music)(?:'?s| is) )?(?:(?:way|much|a bit|a little) )?too (?P<way>loud|quiet|low)",
+            rf"(?:(?:it|that|this|{_VOLUME}|{_MY}music)(?:'?s| is) )?(?:(?:way|much|a bit|a little) )?too (?P<way>loud|quiet|low)(?: (?:in )?here)?",
         )
     ],
     "brightness": _level_forms(_BRIGHTNESS, "(?!)")
@@ -270,8 +270,18 @@ _MEETINGS = re.compile(r"\b(?:zoom|teams|webex|skype|discord|meet|facetime|slack
 _BARE_MUTE = re.compile(r"(?:un ?)?mute(?: (?:it|this|that))?$")
 
 
+# "Set the volume to thirty" is also heard as "two thirty", and that is
+# written "230" or "two hundred thirty".
+_TWO = re.compile(
+    r"^(?P<what>(?:(?:set|put|change|make|adjust|turn|bring|get|keep) .*)?\b(?:volume|brightness))"
+    r" (?:two hundred(?: and)? |two |2 ?)(?P<level>\d{1,2}|[a-z]+(?:[ -][a-z]+)?)(?P<rest>%| percent)?$"
+)
+
+
 def _system(t: str, here: Here) -> str | None:
     """What follows `system` for the phrase, or None."""
+    if (two := _TWO.match(t)) and percent(two["level"]) is not None:
+        t = f"{two['what']} to {two['level']}"
     if _BARE_MUTE.match(t) and here.app and _MEETINGS.search(here.app):
         return None
     for what, forms in _LEVELS.items():
@@ -762,9 +772,23 @@ def _name(text: str) -> str:
     return re.sub(r"\s+(?:app|application|program)$", "", s, flags=re.I)
 
 
+# Parts of Windows that are ordinary words: known after "open", not alone.
+_ORDINARY_NAMES = frozenset(
+    "settings|camera|photos|clock|calendar|maps|store|mail|sticky notes|voice recorder|sound recorder|phone link|your phone|xbox|paint|word"
+    "|clipchamp|feedback hub|media player|start menu|notification center|action center".split("|")
+)
+
+
+def knows(name: str) -> bool:
+    """`name` is an app, a folder or a site known here."""
+    return _known(name) is not None or _name(name).lower() in _ORDINARY_NAMES or "://" in name
+
+
 def _known(text: str) -> Intent | None:
     """`text` when it is the name of an app, folder or site known here."""
     name = _name(text)
+    if (browser := re.fullmatch(r"(chrome|brave|firefox|edge|opera|vivaldi|safari)\s+browser", name, re.I)) is not None:
+        return Intent("open", text=browser[1])
     folder = re.sub(r"\s+folder$", "", name, flags=re.I)
     if name.lower() in PLACES or folder.lower() in PLACES:
         return Intent("open", text=folder)
@@ -797,6 +821,13 @@ def _open(s: str, here: Here) -> Intent | None:
         return Intent("open", text=url, said=f"open {re.sub(r'^https?://(?:www[.])?', '', url).rstrip('/')}")
     if found := _known(quoted or rest):
         return found
+    # "Open Brave Brother": a name nobody has, one letter or sound beside one.
+    if (
+        how == "open"
+        and quoted is None
+        and (meant := misheard.app(re.sub(r"^(?:that|this)\s+", "", _name(rest), flags=re.I)))
+    ):
+        return _known(meant) or Intent("open", text=meant)
     if how == "go":
         return None
     name = re.sub(

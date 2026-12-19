@@ -19,14 +19,14 @@ import time
 from collections.abc import Iterable
 from dataclasses import replace
 
-from .. import ground, instant_words, notes, recipes, sites, small_talk, this_pc
+from .. import ground, instant_words, notes, recipes, sites, small_talk, text_tools, this_pc
 from ..act.keys import parse_combo
 from ..brain import lite
 from ..brain.loop import RunResult
 from ..commands import MAX_TYPE_CHARS, element_dialog, element_name, element_role, quote_in_line
 from ..instant import is_browser
 from ..providers.base import ProviderError
-from ..providers.ollama_local import OllamaLocal
+from ..providers.ollama_local import OllamaLocal, in_words
 from ..recipes import Step
 from ..redact import error_text
 from ..safety.acting import AgentActing
@@ -47,6 +47,14 @@ UNSURE = "I do not know that well enough. Say “google it” and I look it up."
 
 class Stuck(Exception):
     """A step that cannot be done; the message is for the user."""
+
+
+class Elsewhere(Exception):
+    """What was asked is no job of steps: `go` does it, as the same task."""
+
+    def __init__(self, go):
+        super().__init__("elsewhere")
+        self.go = go
 
 
 class Doer:
@@ -135,6 +143,30 @@ class Doer:
         self._opened = True
         opened = getattr(done, "opened_app", None)
         self.say(f"Opened {opened if opened and '://' not in what else self._shown(what)}")
+
+    async def _shut(self, step: Step) -> None:
+        """Close an app by its name: to the front, then the window closes (the
+        gate asks first). One that is not open is not started for it."""
+        if self.dry:
+            return self.say(f"close {step.what}")
+        tab = False
+        if self.s.same_computer:
+            found = await asyncio.to_thread(this_pc.has_window, step.what)
+            if found is None:
+                raise Stuck(f"{step.what} is not open")
+            title, program = found
+            # A page in a browser: its tab, not all the others too.
+            tab = is_browser(program) and not is_browser(step.what)
+            if tab:
+                step = replace(step, what=this_pc._program(program))
+        await self._open(Step("open", step.what))
+        await self.table()
+        if tab:
+            await self._key(Step("key", "ctrl+w"))
+            self.did[-2:] = ["Closed the tab"]
+            return
+        await self._system(Step("system", "window close"))
+        self.did[-2:] = [f"Closed {self._shown(step.what)}"]
 
     async def _press(self, step: Step) -> None:
         if self.dry:
@@ -425,6 +457,9 @@ class Question(Exception):
     """The job needs a word from the user."""
 
 
+DO_YOU_MEAN = "Do you mean “{}”? Say yes, or say it in other words."
+
+
 def _key(name: str) -> str | None:
     """ "enter", "ctrl+s": a key, not the name of a control."""
     s = re.sub(r"\s*\+\s*", "+", name.strip().lower())
@@ -525,29 +560,86 @@ async def _planned(doer: Doer, s, t) -> tuple[Step, ...]:
     """The steps for a request nobody knew: the control it names when there is
     one, else what the small model writes and can be believed. () when it
     tells to do nothing: it gets an answer instead."""
+    wanted = s.wants(t)
     table = await doer.table() if not doer.dry else s.elements.latest
-    if (known := recipes.named(t.title, table)) is not None:
+    if (known := recipes.named(wanted, table)) is not None:
         return (known,)
-    if (said := small_talk.nothing_open(t.title)) is not None:
+    if (said := small_talk.nothing_open(wanted) or small_talk.unfinished(wanted)) is not None:
         return (Step("look", said),)
     if doer.provider is None:
         raise Stuck("This needs a model. Pick one in Settings > Model")
-    if (app := recipes.bare_app(t.title)) is not None:
+    if (app := recipes.bare_app(wanted)) is not None:
         return (Step("open", app),)
-    if not lite.acts(t.title):
+    if not lite.acts(wanted) and not in_words(doer.provider.model):
         return ()
     app = s.working_app
-    asked = lite.planning(t.title, app=app, table=table, earlier=s.history, platform=s.platform)
+    asked = lite.planning(wanted, app=app, table=table, earlier=s.history, platform=s.platform)
     text = await doer.ask_model(asked, "plans it", lite.PLAN_TOKENS, stop=("\n\n",))
-    plan: list[Step] = []
+    if lite.wants_words(text):
+        return ()
+    if lite.is_unclear(text):
+        raise Stuck(lite.NOT_CLEAR.format(instant_words.short(t.title, 80)))
+    lines = []
     for line in text.splitlines():
         if lite.ended(line):
             break
-        plan += lite.steps(line)
-    good = lite.sensible(merge(tuple(plan)), t.title, app)
+        if line.strip():
+            lines.append(lite.line_for(line, wanted))
+    if len(lines) == 1 and (go := _elsewhere(s, t, lines[0], wanted)) is not None:
+        raise Elsewhere(go)
+    if lines and ground.plain(re.sub(r"^(?:write|type|ask|search)\s+", "", lines[0], flags=re.I)) == ground.plain(
+        wanted
+    ):
+        raise Stuck(lite.NOT_CLEAR.format(instant_words.short(t.title, 80)))  # only the request again
+    plan = tuple(step for line in lines for step in lite.steps(line, app))
+    good = lite.sensible(merge(plan), wanted, app)
     if not good:
-        raise Stuck(lite.TOO_HARD)
+        if lite.only_said(wanted, lines[0] if lines else ""):
+            return ()  # words back
+        # It may still be what was meant, in words the request does not have.
+        if len(lines) == 1 and plan and (guess := lite.guess(lines[0], plan, app)):
+            s.guessed(guess)
+            raise Question(DO_YOU_MEAN.format(guess))
+        raise Stuck(lite.NOT_CLEAR.format(instant_words.short(t.title, 80)))
     return tuple(good)
+
+
+def _elsewhere(s, t, line: str, wanted: str):
+    """What does the one thing the model understood, when that is no job of
+    steps: a note, a fact about this computer, a text about what shows, a sum,
+    something to write."""
+    from . import texts
+
+    if s.same_computer and (ask := notes.match(line)) is not None and lite.from_request(line, wanted):
+        return lambda: note(s, t, ask)
+    if s.same_computer and (ask := this_pc.match(line)) is not None:
+        return lambda: fact(s, t, ask)
+    if s.has_text and (ask := text_tools.match(line, "")) is not None:
+        return lambda: texts.run(s, t, ask)
+    if (found := s.worked_out(line)) is not None:
+        return lambda: said(s, t, found)
+    if re.match(r"write\b", line, re.I) and recipes.match(line, app=s.working_app, can=s.instant_can) is None:
+        s.reword(t, line)
+        return lambda: answer(s, t, s._small)
+    return None
+
+
+async def _keep_promise(s, t, text: str, user: bool, provider) -> bool:
+    """The model said "let me open YouTube" instead of doing it. What it names
+    is done, when it is what was asked for."""
+    if (said := lite.promise(text)) is None or s.mode == "guide":
+        return False
+    app, can = s.working_app, s.instant_can
+    steps = (
+        recipes.match(said, app=app, table=s.elements.latest, can=can, first=True)
+        or tuple(lite.known(said, app))
+        or recipes.match(said, app=app, can=can)
+        or tuple(lite.steps(said, app))
+    )
+    if not steps or len(lite.sensible(steps, s.wants(t), app)) != len(steps):
+        return False
+    await run(s, t, tuple(steps), user=user, provider=provider)
+    return True
 
 
 async def run(s, t, steps: tuple[Step, ...] | None, *, user: bool = False, decider=None, provider=None) -> None:
@@ -576,6 +668,8 @@ async def run(s, t, steps: tuple[Step, ...] | None, *, user: bool = False, decid
             last = steps[-1] if steps else None
             if last is not None and last.do in ("look", "mail") and not doer.dry:
                 await s.emit("say", text=doer.did[-1])
+    except Elsewhere as exc:
+        return await exc.go()
     except Question as exc:
         s.asked.add(t.id)
         s.tasks.note(str(exc), t.id)
@@ -626,12 +720,28 @@ async def answer(s, t, provider) -> None:
             b.task, b.users_own_lines = t.title, True
             card = texts._Card(s, b)
             known = small_talk.told(s.memory)
-            asked = lite.answering(t.title, s.answers, s.platform, s.working_app, known)
-            text, cut = await texts.write(
-                provider, asked, lite.ANSWER_TOKENS, card, hold=lambda draft: lite.unsure(draft, t.title)
-            )
-            text = lite.clean(text)
-            if not text or lite.unsure(text, t.title):
+            wanted = s.wants(t)
+            asked = lite.answering(wanted, s.answers, s.platform, s.working_app, known)
+            for messages in (asked, lite.asked_again(asked)):
+                text, cut = await texts.write(
+                    provider,
+                    messages,
+                    lite.ANSWER_TOKENS,
+                    card,
+                    hold=lambda draft: (
+                        lite.wants_words(draft) or lite.unsure(draft, wanted) or lite.promise(draft) is not None
+                    ),
+                )
+                text = lite.clean(text)
+                if not lite.wants_words(text):
+                    break
+            else:
+                text = ""
+            if lite.promise(text) is not None:
+                if await _keep_promise(s, t, text, not s.previewing, provider):
+                    return
+                text, cut = lite.NOT_CLEAR.format(instant_words.short(t.title, 80)), False
+            if not text or lite.unsure(text, wanted):
                 text, cut = UNSURE, False
             text += " …" if cut and not text.endswith((".", "!", "?")) else ""
             s.answered(t.title, text)
@@ -718,6 +828,18 @@ async def said(s, t, text: str, remembered: str = "") -> None:
     s.remember(t, remembered or text)
     s.tasks.note(text[:200], t.id)
     await _over(s, t, "done", "sum")
+
+
+async def ask_if(s, t, guess: str) -> None:
+    """ "Do you mean ...?": a yes does it (session.py, `_guess_taken`)."""
+    await s.publish_tasks()
+    question = DO_YOU_MEAN.format(guess)
+    s.guessed(guess)
+    s.asked.add(t.id)
+    s.tasks.note(question, t.id)
+    s.remember(t, f"asked: {question}")
+    await s.emit("say", text=question)
+    await _over(s, t, "done", "asked")
 
 
 async def _over(s, t, status: str, what: str, commands: int = 0) -> None:

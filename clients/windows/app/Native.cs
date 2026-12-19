@@ -29,6 +29,26 @@ namespace Freefall.App
             public int Flags;
         }
 
+        // ---- the computer ----
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct MemoryStatus
+        {
+            public uint Length, Load;
+            public ulong TotalPhys, AvailPhys, TotalPage, AvailPage, TotalVirtual, AvailVirtual, AvailExtended;
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool GlobalMemoryStatusEx(ref MemoryStatus status);
+
+        /// <summary>The memory of this computer in GB as it is sold (12 for one that shows 11.9); 0: not known.</summary>
+        public static double MemoryGb()
+        {
+            MemoryStatus s = new MemoryStatus();
+            s.Length = (uint)Marshal.SizeOf(typeof(MemoryStatus));
+            return GlobalMemoryStatusEx(ref s) ? Math.Ceiling(s.TotalPhys / 1073741824.0) : 0;
+        }
+
         // ---- windows ----
 
         public const int SwpNoSize = 0x1, SwpNoMove = 0x2, SwpNoZOrder = 0x4, SwpNoActivate = 0x10, SwpFrameChanged = 0x20;

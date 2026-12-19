@@ -14,6 +14,11 @@ from __future__ import annotations
 import re
 import unicodedata
 
+# A request starts with one of these, so what stands before it is no part of it.
+_DO = (
+    r"(?:open|close|play|pause|stop|search|find|google|look\s+up|turn|switch|set|start|launch|show|type|write|scroll|go|make|create|take|mute"
+    r"|unmute|lock|minimi[sz]e|maximi[sz]e|put|click|press|remind|tell|send|delete|copy|paste|save|print|increase|decrease|raise|lower|check)\b"
+)
 # Before a request. Each may be followed by a comma.
 _BEFORE = re.compile(
     r"^(?:"
@@ -21,6 +26,12 @@ _BEFORE = re.compile(
     r"|please\b|kindly\b|(?:um+|uh+|er+|hmm+|okay|ok|alright|so|now|then|just|also)\b(?=[,\s]+\S)"
     r"|(?:can|could|would|will)\s+you\b|(?:go\s+ahead\s+and|let's|lets)\b"
     r"|(?:i\s+(?:want|need)|i'd\s+like|i\s+would\s+like)(?:\s+you)?\s+to\b"
+    # Said again, because it did not work: "No, I told you to open ...".
+    r"|i(?:'m|'ve)?\s+(?:(?:just|already|have|had|am|was)\s+)*(?:told|asked|asking|telling|wanted)(?:\s+(?:you|freefall))?\s+to\b"
+    rf"|i(?:'m)?\s+(?:(?:just|already|am|was)\s+)*(?:said|saying|meant|mean)(?:\s+to)?\b(?=[,:\s]+{_DO})"
+    rf"|(?:no|nope|hey|listen|look|actually|sorry|wait|again|first)\b(?=[,.!\s]+(?:{_DO}|please\b|i\s+(?:said|told|asked|want|meant)\b))"
+    # "Can you open ..." with its first word lost.
+    rf"|you\s+(?:(?:should|must|have\s+to|need\s+to)\s+)?(?={_DO})"
     r")[,.!\s]*",
     re.I,
 )

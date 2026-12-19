@@ -30,15 +30,16 @@ import re
 from collections.abc import Sequence
 from itertools import takewhile
 
-from .. import ground, phrases
+from .. import ground, hinglish, misheard, phrases, recipes
 from ..commands import element_name, element_role
+from ..instant import is_browser
 from ..platforms import resolve_platform
 from ..recipes import Step
 from ..spoken import wording
 from ..types import Message
 
 MOST_STEPS = 10
-NAMES = 22  # names of controls told with a request
+NAMES = 12  # names of controls told with a request: each takes a tenth of a second to read
 NAME_CHARS = 36
 TASK_CHARS = 500
 PLAN_TOKENS = 110
@@ -50,43 +51,76 @@ TOO_HARD = (
     "or pick a larger model in Settings > Model"
 )
 
+NOT_CLEAR = (
+    "I did not understand “{}” well enough to do it. Say it in other words, for example “open Notepad” or "
+    "“search for train times”. “Google it” looks it up as it is."
+)
+
 _OS = {"macos": "Mac", "windows": "Windows", "linux": "Linux"}
 
 _SYSTEM = """You are Freefall, a helper on the user's {os} computer. The first word of a message says what to write.
 
-Request: the steps to do it, one per line, 1 to 6 steps, only in these forms:
+Request: what the user said, in English, Hindi or both, written down by a machine that mishears. Write what they mean as short commands, one per line, at most 5, only in these forms:
 open NAME          an app, a folder, a website, or a page like Display settings
-click NAME         a button, link, tab or item, by the name it shows
-type TEXT          the text to write
+close NAME         also: close window, close tab
+play WHAT          music, a song, a video; also: pause, next song, previous song
+search WHAT        look it up on the web
+turn on NAME       a setting, like dark mode; also: turn off NAME
+volume up          also: volume down, mute, brightness up, brightness down
+click NAME         a button, link or item of the app in front
+type TEXT
 press KEY          a key, like enter or ctrl+s
-search TEXT        look something up
-ask QUESTION       when only the user can know something
-The steps start from the app in front. Do only what was asked, and nothing that sends, buys or deletes unless it was asked.
+zoom in            also: zoom out, scroll up, scroll down, go back, show desktop, take a screenshot
+shut down          also: restart, sleep, lock
+write WHAT         make up a text, like an email, a letter or a poem
+message NAME: TEXT
+remind me in TIME to WHAT
+note TEXT          something to keep
+ask QUESTION       when something is missing that only the user knows
+talk               when they want to know something, or just chat
+unclear            when it makes no sense
+Use the names and words they said. Never add what was not asked.
 
-Question: the answer in plain words, short and correct. Say so when you do not know.
+Question: no command. Reply to the user in one to three full sentences, short and correct, in the language of the question. Say so when you do not know.
 
 Write: only the text itself, nothing before or after it."""
 
+# Ends every question: without it a model that has just learned the commands
+# above writes one of them ("talk").
+_IN_FULL = "\n(Reply in full sentences.)"
+
 # Worked examples, as earlier messages. A small model copies a pattern far
-# better than it follows a rule.
+# better than it follows a rule. What it copies where it does not belong is
+# caught by `about`.
 _EXAMPLES = (
     (
         "Request: make a folder called Trips in my documents\nIn front: none",
         "open Documents\npress ctrl+shift+n\ntype Trips\npress enter",
     ),
+    ("Request: it is so dark I can hardly see the screen\nIn front: Word", "brightness up"),
+    ("Request: clothes the fire fox please\nIn front: Firefox", "close Firefox"),
+    ("Request: no not this one the one before\nIn front: Spotify", "previous song"),
+    ("Request: so and then we went to the\nIn front: none", "unclear"),
     (
         "Request: find a blue backpack here\nIn front: Amazon - Google Chrome\nOn screen: Search Amazon, Cart, Deals",
         "click Search Amazon\ntype blue backpack\npress enter",
     ),
+    ("Request: mujhe kal Jaipur ki train dekhni hai\nIn front: none", "search trains to Jaipur tomorrow"),
+    ("Request: I feel like some old Kishore Kumar\nIn front: Google Chrome", "play old Kishore Kumar songs"),
+    ("Request: do you think it gets cold on Mars\nIn front: none", "talk"),
+    ("Request: what a day, I am so worn out\nIn front: Word", "talk"),
     (
-        "Question: why is the sky blue?",
+        "Question: why is the sky blue?" + _IN_FULL,
         "Air scatters blue light much more than red, so blue light reaches your eyes from every part of the sky.",
+    ),
+    (
+        "Question: neend nahi aa rahi, kya karun" + _IN_FULL,
+        "Phone door rakhiye, thoda garam doodh pijiye aur roz ek hi time par soiye.",
     ),
     (
         "Write: a thank you note to Sam for the flowers",
         "Dear Sam,\n\nThank you so much for the beautiful flowers. They made my day.\n\nWarm wishes",
     ),
-    ("Request: turn on night light\nIn front: Google Chrome", "open Display settings\nclick Night light"),
 )
 
 
@@ -149,13 +183,24 @@ _REFERS = re.compile(
 )
 
 
+# The request is about what shows in the app: only then is it told what does.
+_ON_IT = re.compile(
+    r"\b(?:here|this|that|these|it|page|screen|button|link|menu|tab|box|field|list|row|column|item|option|click|press|tap|select|choose|pick|tick|check"
+    r"|fill|form|scroll|first|second|third|last|next|top|bottom|left|right|selected|sort|filter|log ?in|sign ?in|sign ?up|subscribe|reply|comment|like"
+    r"|add|insert|bold|format|download|upload|cart|buy|share|send)\b",
+    re.I,
+)
+
+
 def planning(
     task: str, *, app: str | None = None, table=None, earlier: Sequence[tuple] = (), platform: str | None = None
 ) -> list[Message]:
     """`earlier`: (request, result, ...) of the tasks before, oldest first."""
     lines = [f"Request: {_line(task, TASK_CHARS)}"]
     lines.append(f"In front: {_line(app, 50) if app else 'none'}")
-    if shown := names_on_screen(table, task):
+    shown = names_on_screen(table, task)
+    wanted = set(ground.key_words(task))
+    if shown and (_ON_IT.search(task) or any(wanted & set(ground.key_words(name)) for name in shown)):
         lines.append("On screen: " + ", ".join(shown))
     if earlier and _REFERS.search(task):
         lines.append(f"Just before: {_line(earlier[-1][0], 80)}. {_line(earlier[-1][1], 100)}")
@@ -163,6 +208,7 @@ def planning(
 
 
 _RECIPE = re.compile(r"^(?:an?\s+|the\s+)?(?:(?:\w+\s+)?recipes?\s+(?:for|of)\s+(.+)|([\w' -]{3,40}?)\s+recipe)$", re.I)
+_WRITE_UP = re.compile(r"^(?:write|compose|draft|make\s+up)\s+(?:me\s+|us\s+)?(?P<what>.+)$", re.I)
 # The answer depends on the app one is in: "how do I freeze the top row here?"
 _IN_APP = re.compile(r"\b(?:here|this app|this program|in this)\b|^how (?:do|can|would|should) (?:i|you|we)\b", re.I)
 
@@ -184,12 +230,14 @@ def answering(
     out = preamble(platform)
     if earlier and (len(question.split()) <= 6 or _REFERS.search(question)):
         asked, said = earlier[-1][0], earlier[-1][1]
-        out += [Message("user", f"Question: {_line(asked, 200)}"), Message("assistant", _line(said, 400))]
+        out += [Message("user", f"Question: {_line(asked, 200)}{_IN_FULL}"), Message("assistant", _line(said, 400))]
     s = question.strip()[:TASK_CHARS]
     # Said first, as a person would: after the question the model takes it
     # for something to type.
     mine = _line("; ".join(known), 240).strip(" .") + ". " if known and _OF_ME.search(question) else ""
-    if is_question(s):
+    if up := _WRITE_UP.match(wording(s).strip(" .!?")):
+        asked = f"Write: {up['what']}"
+    elif is_question(s):
         asked = f"Question: {mine}{s}"
     elif m := _RECIPE.match(wording(s).strip(" .!?")):
         asked = f"Write: a simple recipe for {m[1] or m[2]}: the ingredients, then the steps"
@@ -200,7 +248,13 @@ def answering(
         asked = f"Question: {mine}Tell me: {s}"
     if app and _IN_APP.search(question):
         asked += f"\nIn front: {_line(app, 50)}"
-    return [*out, Message("user", asked)]
+    return [*out, Message("user", asked if asked.startswith("Write:") else asked + _IN_FULL)]
+
+
+def asked_again(messages: Sequence[Message]) -> list[Message]:
+    """The same question in other words, after a command came back for it."""
+    question = messages[-1].content.removeprefix("Question: ").removesuffix(_IN_FULL)
+    return [*messages[:-1], Message("user", f"The user asks you: {question}\nYour reply in full sentences:")]
 
 
 def writing(what: str, platform: str | None = None) -> list[Message]:
@@ -345,7 +399,82 @@ _SOMEWHERE = re.compile(
 
 
 # The forms of the prompt, written out instead of filled in.
-_FORM = re.compile(r"^(?:open|click|type|press|search|ask)\s+(?:NAME|TEXT|KEY|QUESTION)\b")
+_FORM = re.compile(
+    r"^(?:open|close|play|click|type|press|search|write|ask|turn o(?:n|ff))\s+(?:NAME|TEXT|KEY|WHAT|QUESTION)\b"
+)
+_WORDS_BACK = re.compile(r"^\W*(?:talk|chat|answer|question)\W*$", re.I)
+_UNCLEAR = re.compile(r"^\W*(?:unclear|unsure|unknown|nothing|none|no)\b", re.I)
+
+
+# What a model writes for a command that has another form here.
+_OTHER_FORMS = tuple(
+    (re.compile(rf"^(?:{p})\W*$", re.I), to)
+    for p, to in (
+        (
+            r"(?:skip|next)(?: (?:it|this|that|the|one|song|track|video|spotify|music))*|play (?:the |a |an )?(?:next|another|different|other|new)(?: (?:one|song|track|video|music))?",
+            "next song",
+        ),
+        (r"play (?:the )?(?:previous|last)(?: (?:one|song|track|video))?|previous", "previous song"),
+        (
+            r"(?:show|go to|open) (?:the )?desktop|(?:close|minimi[sz]e|hide) (?:all|everything)(?: (?:the )?(?:windows|apps))?",
+            "show the desktop",
+        ),
+        (r"(?:close|shut)(?: the| this)? (?:window|app)(?: in front)?", "close this window"),
+        (
+            r"(?:shut ?down|power off|turn off|close)(?: (?:the|this|my))?(?: (?:computer|laptop|pc|system|windows))",
+            "shut down the computer",
+        ),
+        (r"shut ?down", "shut down the computer"),
+        (r"(?:go to )?sleep(?: mode)?", "put the computer to sleep"),
+        (r"(?:restart|reboot)", "restart the computer"),
+        (r"lock(?: (?:the )?(?:screen|computer|laptop|pc))?", "lock the computer"),
+        (r"(?:take )?(?:a )?screen ?shot", "take a screenshot"),
+        (r"stop(?: (?:the )?(?:music|song|video))?", "pause"),
+    )
+)
+_MESSAGE = re.compile(r"^(?:message|text|send)\s+(?P<who>[^:\n]{1,40}?)\s*:\s*(?P<what>\S.*)$", re.I)
+_NOTE_THAT = re.compile(r"^(?:make a )?note\s*:?\s+(?:that\s+)?(?P<what>\S.*)$", re.I)
+
+
+def plain_command(line: str) -> str:
+    """A line the model wrote, as the request the rest of the brain knows."""
+    s = _NOTE.sub("", _LEAD.sub("", line.strip().strip("`")).strip()).strip()
+    for pattern, to in _OTHER_FORMS:
+        if pattern.match(s):
+            return to
+    if m := _MESSAGE.match(s):
+        text = m["what"].strip(' "“”')
+        return f"message {m['who']} on WhatsApp saying {text}"
+    if m := _NOTE_THAT.match(s):
+        return f"make a note that {m['what']}"
+    return s
+
+
+def line_for(line: str, task: str) -> str:
+    """`plain_command`, with what the request says about it: who wants to
+    hear something does not want it written or looked up."""
+    s = plain_command(line)
+    if _HEARS.search(task) and (
+        m := re.match(
+            r"(?:write|search(?:\s+for)?)\s+(?P<what>.*\b(?:music|songs?|videos?|movies?|beats|gaan[ae]|bhajans?))\W*$",
+            s,
+            re.I,
+        )
+    ):
+        return f"play {m['what']} on YouTube"
+    return s
+
+
+def wants_words(text: str) -> bool:
+    """The model says that the user wants an answer, and nothing done."""
+    first = text.strip().splitlines()[:1]
+    return bool(first) and bool(_WORDS_BACK.match(first[0]))
+
+
+def is_unclear(text: str) -> bool:
+    """The model says that the request makes no sense."""
+    first = text.strip().splitlines()[:1]
+    return not first or bool(_UNCLEAR.match(first[0]))
 
 
 def ended(line: str) -> bool:
@@ -353,9 +482,45 @@ def ended(line: str) -> bool:
     return bool(_STOPS.match(line))
 
 
+# A word of the prompt's forms in the middle of an answer.
+_LEAKED = re.compile(r"\b(?:(?:[Oo]pen|[Cc]lick) NAME|[Tt]ype TEXT|[Pp]ress KEY|[Ss]earch TEXT|[Aa]sk QUESTION)\b")
+# "Sure, let me open YouTube and search for it." Nothing follows such a reply.
+_PROMISES = re.compile(
+    r"^\W*(?:(?:sure|ok(?:ay)?|yes|of course|certainly|understood|got it|alright|all right|i understand|i see|no problem|great|i'm sorry|sorry)\b[^\w]*(?:,|\.|!)?\s*)*"
+    r"(?:(?:let me|i(?:'ll| will| can| am going to|'m going to)|allow me to|now i(?:'ll| will))\s+(?:now\s+|just\s+|quickly\s+|help you (?:to )?)?|(?=(?:opening|searching|playing|closing|turning)\b))"
+    r"(?P<what>(?:open|search|play|close|turn|find|look|start|launch|set|type|write|click|go|show|do|check|take|send|opening|searching|playing|closing|turning)\b[^.!?\n]*)",
+    re.I,
+)
+# "I will try to keep the volume down."
+_LEVEL_PROMISE = re.compile(
+    r"\bi(?:'ll| will| can)\s+(?:now\s+)?(?:try\s+to\s+)?(?:keep|turn|make|bring|lower|reduce|decrease|increase|raise|adjust)\s+(?:up\s+|down\s+)?"
+    r"(?:the|your)\s+(?P<what>volume|sound|brightness|screen)\b(?P<rest>[^.!?\n]*)",
+    re.I,
+)
+_ING = {"opening": "open", "searching": "search", "playing": "play", "closing": "close", "turning": "turn"}
+
+
+def promise(text: str) -> str | None:
+    """What the model says it will do, as a request, or None. It answers with
+    words only: what it promises never happens."""
+    if m := _LEVEL_PROMISE.search(text):
+        what = "brightness" if m["what"].lower() in ("brightness", "screen") else "volume"
+        up = re.search(r"\b(?:up|increase|raise|louder|brighter|higher)\b", m[0], re.I)
+        return f"turn the {what} {'up' if up else 'down'}"
+    m = _PROMISES.match(text.strip())
+    if not m:
+        return None
+    what = m["what"].strip(" ,;:")
+    first, _, rest = what.partition(" ")
+    return f"{_ING.get(first.lower(), first)} {rest}".strip()
+
+
 def unsure(text: str, question: str) -> bool:
-    """An answer that is a line of a plan ("search recipe for pancakes"): the
-    model has nothing to say. How something is done is told in such lines."""
+    """An answer that is a line of a plan ("search recipe for pancakes"), a
+    piece of the prompt or only the question again: the model has nothing to
+    say. How something is done is told in such lines."""
+    if _LEAKED.search(text) or ground.plain(text) == ground.plain(question):
+        return True
     if re.match(r"^\W*(?:how|where|what (?:keys?|shortcut|do i (?:press|click)))\b", question, re.I):
         return False
     lines = [line.strip() for line in text.strip().splitlines() if line.strip()]
@@ -371,11 +536,22 @@ def _bare(text: str) -> tuple[str, str]:
     return s.strip("`"), ""
 
 
-def steps(line: str) -> list[Step]:
+def steps(line: str, app: str | None = None) -> list[Step]:
     """The steps one line of a plan stands for; [] when it is none."""
-    s = _NOTE.sub("", _LEAD.sub("", line.strip().strip("`")).strip()).strip()
+    s = plain_command(line)
     if not s or _STOPS.match(s) or _FORM.match(s):
         return []
+    # A command that is known word for word, also two in one line: "open
+    # YouTube and search for lofi beats". Jobs too: "play old Kishore Kumar songs".
+    if re.match(
+        r"(?:play|pause|next|previous|close|shut|restart|put|turn|switch|volume|brightness|mute|unmute|write|remind|scroll|zoom|go back|set|show|take|lock|make|message"
+        r"|add|note)\b",
+        s,
+        re.I,
+    ) or re.search(r"\b(?:and|then)\b|desktop|song$", s, re.I):
+        job = recipes.match(s, can=_CAN, first=True)
+        if found := list(job or ()) or known(s, app) or list(recipes.match(s, can=_CAN, app=app) or ()):
+            return found
     m = _VERB.match(s)
     if not m:
         return _instant(s)
@@ -431,11 +607,19 @@ def _typing(rest: str) -> list[Step]:
     return [Step("type", text=text)] if text.strip() else []
 
 
-def _instant(s: str) -> list[Step]:
+_CAN = frozenset({"open", "system"})
+
+
+def known(s: str, app: str | None = None) -> list[Step]:
+    """The steps of a command that is known word for word; [] when it is none."""
+    return _instant(s, app)
+
+
+def _instant(s: str, app: str | None = None) -> list[Step]:
     """Anything the instant commands know: "save", "maximize the window",
-    "press ctrl+s"."""
+    "press ctrl+s". `app`: the one in front; "go back" is a browser's."""
     out = []
-    for i in phrases.match(s, can={"open", "system"}) or ():
+    for i in phrases.match(s, can={"open", "system"}, app=app) or ():
         if i.kind == "system":
             out.append(Step("system", i.text))
         elif i.kind == "press":
@@ -463,11 +647,141 @@ def _from_request(text: str, task: str) -> bool:
     return not words or sum(w in said for w in words) * 2 >= len(words)
 
 
+# What people say when they mean the app, the page or the command, where its
+# own name is not among the words.
+_MEANS: tuple[tuple[re.Pattern[str], frozenset[str]], ...] = tuple(
+    (re.compile(rf"\b(?:{names})\b", re.I), frozenset(ground.key_words(words)))
+    for names, words in (
+        (
+            r"you\s?tube|netflix|prime video|hotstar",
+            "video song music watch play movie film tutorial trailer episode clip listen gana",
+        ),
+        (r"spotify|music|media player", "song music play listen hear album playlist gana"),
+        (
+            r"google|bing|chrome|brave|edge|firefox|browser",
+            "search find look web internet online website site page browse google link",
+        ),
+        (r"whats\s?app|telegram|messenger|teams|slack|discord|signal", "message chat call text contact reply group"),
+        (r"mail|gmail|outlook|e-?mails?", "mail email inbox letter send reply draft"),
+        (r"calculator", "calculate sum add multiply plus minus divide percent math number"),
+        (r"calendar", "meeting event appointment date schedule day week"),
+        (r"maps?", "route way direction location map near place address drive distance"),
+        (r"camera", "photo picture selfie video record webcam"),
+        (r"photos|pictures", "photo picture image gallery wallpaper"),
+        (
+            r"notepad|word|wordpad|documents?|onenote|sticky notes",
+            "write note text letter type document essay poem list story draft",
+        ),
+        (r"excel|sheets?|spreadsheet", "table sheet spreadsheet budget column row cell"),
+        (
+            r"file explorer|explorer|this pc|downloads|desktop|documents",
+            "file folder document download disk drive save move copy rename delete sort",
+        ),
+        (r"task manager|startup", "slow hang stuck process memory cpu startup running program end"),
+        (r"clock|alarms?", "alarm timer time stopwatch wake"),
+        (r"store", "install app download game update"),
+        (r"paint", "draw drawing picture circle line paint"),
+        (r"volume|mute|sound", "volume sound loud louder quiet quieter audio hear speaker silent mute"),
+        (r"brightness", "bright brighter dim darker light screen display"),
+        (
+            r"media",
+            "play pause song music track video next previous stop skip hear listen gana dusra doosra agla pichla",
+        ),
+        (r"window|desktop", "window close minimize maximize bigger smaller full restore hide app everything"),
+        (r"screenshot", "screenshot screen capture picture photo snip"),
+        (r"lock", "lock"),
+        (r"sleep", "sleep bed sona sula"),
+        (r"restart", "restart reboot again dobara"),
+        (r"shutdown", "shut shutdown off power band"),
+        (r"signout", "sign log out signout"),
+        (r"battery", "battery charge power"),
+        (r"timer", "timer alarm remind minute hour second"),
+    )
+)
+# Buttons every app has: the request need not name them.
+_COMMON = re.compile(
+    r"^(?:ok|yes|save|search|find|new|new \w+|create|add|next|continue|done|send|compose|start|play|open|file|edit|view|insert|home|tools|menu|more"
+    r"|apply|submit|go|sign ?in|log ?in|download|upload|print|share|reply|blank \w+|select all|copy|paste|cut|undo)$",
+    re.I,
+)
+_DESTROYS = {
+    "alt+f4": "close quit exit window app", "ctrl+w": "close tab window", "ctrl+f4": "close tab window", "ctrl+shift+w": "close window",
+    "delete": "delete remove erase clear", "shift+delete": "delete remove erase clear", "ctrl+shift+delete": "clear delete history cache",
+}  # fmt: skip
+
+
+# Words for the same thing on a button and in a request.
+_ALIKE = tuple(
+    frozenset(ground.key_words(words))
+    for words in (
+        "search find look", "login signin log sign enter", "photo picture image pic", "delete remove erase clear trash", "video clip film movie",
+        "cart basket bag", "order purchase bought return", "chat message conversation text", "start play begin run resume", "settings gear preferences",
+        "profile account", "bigger larger big large increase zoom enlarge grow", "smaller small decrease shrink reduce", "buy purchase checkout pay",
+        "subtitles captions", "reload refresh", "bullet bullets list", "folder directory", "next forward", "previous back", "website site page web",
+        "wifi wireless network internet", "mouse pointer cursor", "font text letters", "wallpaper background", "app program application",
+    )
+)  # fmt: skip
+
+
+def _named(name: str, said: Sequence[str]) -> bool:
+    """A word of `name` is in the request: as it was said, as it sounds, or
+    another word for the same thing."""
+    said = [*said, *(w for group in _ALIKE if group & set(said) for w in group)]
+    for word in ground.key_words(name):
+        if word in _GLUE - {"search"} or len(word) < 2:
+            continue
+        for w in said:
+            if word == w or (len(word) >= 4 and len(w) >= 4 and (word in w or w in word)):
+                return True
+            if len(word) >= 4 and len(w) >= 4 and word[0] == w[0] and misheard.sound(word) == misheard.sound(w):
+                return True
+    return False
+
+
+def about(step: Step, task: str, after: Sequence[Step] = ()) -> bool:
+    """`step` has to do with what was asked. A model that does not know what
+    to do writes a step it has seen before: "open Settings, press Night light"
+    for a video. `after`: the steps that follow. A place is opened for what is
+    done there."""
+    said = ground.key_words(task)
+    if step.do in ("type", "fill", "scroll", "ask", "search", "look"):
+        return True  # `_from_request` looks at the words of those
+    if step.do == "key":
+        need = _DESTROYS.get(step.what.lower().replace(" ", ""))
+        return need is None or bool(set(ground.key_words(need)) & set(said))
+    if step.do in ("press", "switch"):
+        return any(_named(n, said) or _COMMON.match(n.strip()) for n in step.names if n)
+    name = step.what
+    if _named(name, said) or any(pattern.search(name) and words & set(said) for pattern, words in _MEANS):
+        return True
+    page = recipes.page_for(task)
+    if page is not None and ground.plain(name) in (ground.plain(page.open), ground.plain(page.name), "settings"):
+        return True
+    there = next((s for s in after if s.do in ("press", "switch", "fill")), None)
+    return there is not None and any(_named(n, said) for n in there.names)
+
+
+_HEARS = re.compile(
+    r"\b(?:listen|hear|songs?|music|watch|gaan[ae]|gana|sun(?:na|ao|ni|ne)?|dekhn[aie]|movies?|films?)\b", re.I
+)
+
+
 def sensible(plan: Sequence[Step], task: str, app: str | None = None) -> list[Step]:
     """The plan as far as it can be believed. A small model fills the gaps of
-    what it does not know: it types words nobody said, or presses Enter where
-    nothing was typed. A plan is cut before the first such step; what is left
+    what it does not know: it types words nobody said, presses Enter where
+    nothing was typed, or copies a step that has nothing to do with the
+    request (`about`). A plan is cut before the first such step; what is left
     of it must do more than open something nobody asked for."""
+    # A browser is opened to search in it: the search does that by itself.
+    while len(plan) > 1 and plan[0].do == "open" and is_browser(plan[0].what) and plan[1].do in ("search", "open"):
+        plan = plan[1:]
+    if any(s.do in ("type", "write") and ground.plain(s.text or s.what) == ground.plain(task) for s in plan):
+        return []  # the request itself, typed out
+    for i, step in enumerate(plan):
+        if not about(step, task, plan[i + 1 :]):
+            # Opening the place and then not knowing on is no help either.
+            plan = plan[:i] if i and any(s.do != "open" for s in plan[:i]) else []
+            break
     out: list[Step] = []
     typed = False
     place = bool(app and _WRITING_APPS.search(app))  # one writes here anyway
@@ -486,12 +800,47 @@ def sensible(plan: Sequence[Step], task: str, app: str | None = None) -> list[St
         elif step.do == "key" and step.what in ("return", "enter"):
             if not typed:
                 continue
-        elif step.do == "search" and not _from_request(step.what, task):
-            break
+        elif step.do == "search":
+            # "Find the thing for sums": the app, not the web.
+            if recipes.bare_app(step.what) or ground.plain(step.what) in phrases.APPS:
+                if not about(Step("open", step.what), task):
+                    break
+                step = Step("open", step.what)
+            elif not (_from_request(step.what, task) or hinglish.is_hindi(task)):
+                break
         out.append(step)
     if [s.do for s in out] == ["open"] and len(plan) > 1 and not _from_request(out[0].what, task):
         return []
     return out
+
+
+def from_request(text: str, task: str) -> bool:
+    """Most words of `text` were said."""
+    return _from_request(text, task)
+
+
+_EXAMPLE_LINES = frozenset(ground.plain(line) for _, replied in _EXAMPLES for line in replied.splitlines())
+
+
+def only_said(task: str, line: str) -> bool:
+    """The user tells how they are, and the model makes something grave of it:
+    "I am so tired today" is no "shut down"."""
+    return talks(task) and misheard.grave(line)
+
+
+def guess(line: str, plan: Sequence[Step], app: str | None = None) -> str | None:
+    """The one command the model made of a request it has few words of, fit to
+    be asked back, or None: nothing copied from the examples, nothing long,
+    and not the app one is in already."""
+    if app and any(s.do == "open" and ground.close(s.what, app) >= 0.8 for s in plan):
+        return None
+    if (
+        ground.plain(line) in _EXAMPLE_LINES
+        or len(line) > 70
+        or any(s.do in ("type", "fill", "key", "ask", "write") for s in plan)
+    ):
+        return None
+    return line
 
 
 def clean(text: str) -> str:

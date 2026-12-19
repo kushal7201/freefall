@@ -75,14 +75,19 @@ namespace Freefall.App
             {
                 if (models != null) return models;
                 models = new List<Model>();
+                List<Model> late = new List<Model>();
                 foreach (Dictionary<string, object> m in J.Maps(Read("models.json"), "models"))
                 {
                     Model x = new Model();
                     x.Name = J.Str(m, "name");
                     x.Size = J.Str(m, "size");
                     x.Note = J.Str(m, "note");
-                    models.Add(x);
+                    // The first one is recommended: not one this computer is too small for.
+                    double need = J.Num(m, "memory"), have = Native.MemoryGb();
+                    if (need > 0 && have > 0 && have < need) { x.Note = "Needs " + need + " GB of memory. " + x.Note.Replace("Recommended. ", ""); late.Add(x); }
+                    else models.Add(x);
                 }
+                models.AddRange(late);
                 return models;
             }
         }

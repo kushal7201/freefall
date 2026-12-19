@@ -71,7 +71,16 @@ if ($Running) {
   $Running | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue
 }
 New-Item -ItemType Directory -Force -Path (Join-Path $Out "bin"), (Join-Path $Out "brain") | Out-Null
-Copy-Item -LiteralPath (Join-Path $Target "$Kind\freefall-windows.exe") -Destination (Join-Path $Out "bin") -Force
+# Windows lets go of the file of a program a moment after it has ended.
+for ($Try = 1; ; $Try++) {
+  try {
+    Copy-Item -LiteralPath (Join-Path $Target "$Kind\freefall-windows.exe") -Destination (Join-Path $Out "bin") -Force
+    break
+  } catch [IO.IOException] {
+    if ($Try -ge 20) { throw }
+    Start-Sleep -Milliseconds 500
+  }
+}
 
 Write-Host "2/3 the app"
 & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Here "..\app\build.ps1") -Out $Out

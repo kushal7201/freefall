@@ -8,6 +8,8 @@ import asyncio
 
 import pytest
 
+from freefall import heard
+
 from pc_client import CAPABILITIES, MODEL, pc, planner
 
 
@@ -82,6 +84,33 @@ def test_an_app_that_is_not_there_says_so(monkeypatch):
             assert a.state == "stopped" and a.lines == ['open "Photo Shop"']
             assert a.errors == [("instant", 'No app or folder named "Photo Shop". Similar names: Photos.')]
             assert a.note == a.errors[0][1]
+
+    run(go())
+
+
+def test_a_name_that_is_nearly_another_is_asked_about(monkeypatch):
+    async def go():
+        async with pc(monkeypatch) as app:
+            app.errors['open "Kelkuleta"'] = 'open_not_found: No app or folder named "Kelkuleta". Similar names: Kelk'
+            monkeypatch.setattr(heard, "meant", lambda text: ("open calculator", 0.2) if "Kelk" in text else None)
+            a = await app.ask("open Kelkuleta")
+            asked = (
+                'No app or folder named "Kelkuleta". Do you mean “open calculator”? Say yes, or say it in other words.'
+            )
+            assert a.errors == [("instant", asked)] and a.lines == ['open "Kelkuleta"']
+            assert (await app.ask("yes")).lines == ['open "calculator"']
+
+    run(go())
+
+
+def test_a_name_that_was_only_misheard_opens_the_app(monkeypatch):
+    """A Hindi model writes WhatsApp as two Hindi words: "वहाँ साहब"."""
+
+    async def go():
+        async with pc(monkeypatch) as app:
+            a = await app.ask("वहाँ साहब खोलो")
+            lines = ['open "WhatsApp"', 'open "https://web.whatsapp.com/"']
+            assert (a.lines, a.state, a.note) == (lines, "done", "Opened WhatsApp")
 
     run(go())
 

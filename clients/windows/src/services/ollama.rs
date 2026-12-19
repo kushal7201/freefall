@@ -16,6 +16,9 @@ pub const PORT: u16 = 11434;
 /// How long a model stays in memory after its last use: loading it again from
 /// a hard disk takes longer than most answers.
 pub const KEEP_ALIVE: &str = "30m";
+/// And the large one, which takes most of a minute to come back from a hard
+/// disk. Keep in step with src/freefall/providers/ollama_local.py.
+const KEEP_LARGE: &str = "8h";
 
 /// Where Ollama is expected, from `OLLAMA_HOST` as Ollama itself reads it. A
 /// name or address that is not this computer is ignored: this app talks to
@@ -177,14 +180,26 @@ fn text(v: &Value, key: &str) -> Option<String> {
     v.get(key)?.as_str().filter(|s| !s.is_empty()).map(String::from)
 }
 
+/// Asked in words only, though it has eyes: without a graphics card a look at
+/// the screen takes it a minute. Keep in step with `in_words` of
+/// src/freefall/providers/ollama_local.py.
+pub fn in_words(model: &str) -> bool {
+    let name = model.to_ascii_lowercase();
+    name.starts_with("gemma4:e2b") || name.starts_with("freefall/gemma4-e2b")
+}
+
 /// The body of `/api/generate` that only loads the model, with the options of
 /// the brain's requests, or Ollama loads it a second time: the ones of
-/// src/freefall/providers/ollama_local.py for a model that does not `see`
-/// pictures, and none for one that does (providers/openai_compatible.py).
+/// src/freefall/providers/ollama_local.py for a model that is asked in words,
+/// and none for one that `sees` pictures (providers/openai_compatible.py).
 pub fn load(model: &str, sees: bool) -> Value {
-    let mut body = json!({"model": model, "keep_alive": KEEP_ALIVE});
-    if !sees {
-        body["options"] = json!({"num_ctx": 4096, "num_batch": 64});
+    let keep = if in_words(model) { KEEP_LARGE } else { KEEP_ALIVE };
+    let mut body = json!({"model": model, "keep_alive": keep});
+    if !sees || in_words(model) {
+        // One with a running state goes back only to where a batch began;
+        // the others go back to any word, and read faster in large batches.
+        let batch = if in_words(model) { 256 } else { 64 };
+        body["options"] = json!({"num_ctx": 4096, "num_batch": batch});
     }
     body
 }

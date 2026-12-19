@@ -128,6 +128,11 @@ def _of(text: str) -> str | None:
     return None
 
 
+def asks_about_freefall(text: str) -> bool:
+    """ "What can you do?", "who are you?", "are you free?" """
+    return _of(text) in ("can", "who", "free", "stop")
+
+
 CAN = """I do things on this computer when you ask. Try one of these:
 
 - “open Notepad and write a poem about rain”
@@ -189,6 +194,17 @@ def reply(text: str, *, hour: int | None = None, model: str = "") -> str | None:
     }[what]
 
 
+_YES = re.compile(
+    r"(?:yes|yeah|yep|yup|ya|sure|ok|okay|correct|right|exactly|of course|do it|go ahead|please do|haan|han|ha|ji|haa|theek hai|thik hai|sahi|bilkul|kar do|karo)"
+    rf"(?: (?:yes|please|sure|do it|do that|that|correct|right|haan|ji|kar do|karo|{_NAMES}))*$"
+)
+
+
+def says_yes(text: str) -> bool:
+    """ "Yes", "haan", "do it": the answer to a question that is open."""
+    return isinstance(text, str) and bool(_YES.match(_key(text)))
+
+
 def nothing_open(text: str) -> str | None:
     """What to say to "yes", "no" or "ok" when nothing waits for an answer."""
     if not isinstance(text, str) or not _REPLIES.match(_key(text)):
@@ -196,6 +212,55 @@ def nothing_open(text: str) -> str | None:
     if re.match(r"(?:no|nope|nah|never|nothing|not|that|forget|leave|cancel)\b", _key(text)):
         return "All right. I am here when you need me."
     return "All right. What shall I do? Nothing is waiting for an answer."
+
+
+# A command that stops before it says of what: "open up", "search for".
+_UNFINISHED: tuple[tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(r"(?:can you |please |just )*(?:open|launch|start)(?: (?:up|the|a|an|my|it|this|that|please))*"),
+        "Open what? Say for example “open Notepad” or “open YouTube”.",
+    ),
+    (
+        re.compile(r"(?:can you |please )*(?:search|look|google|find|look up)(?: (?:up|for|the|a|me|something|it))*"),
+        "Search for what? Say for example “search for train times”.",
+    ),
+    (
+        re.compile(r"(?:can you |please )*(?:type|write)(?: (?:the|a|an|something|it|down))*"),
+        "Write what? Say for example “type good morning” or “write a poem about rain in Notepad”.",
+    ),
+    (
+        re.compile(r"(?:can you |please )*(?:turn|switch) (?:on|off)(?: (?:the|my|it))*"),
+        "Turn what on or off? Say for example “turn on dark mode”.",
+    ),
+    (
+        re.compile(r"(?:can you |please )*(?:close|quit|exit)(?: (?:the|my|up))*"),
+        "Close what? Say “close this window” or “close Chrome”.",
+    ),
+    (
+        re.compile(r"(?:can you |please )*(?:click|press|tap)(?: (?:on|the|a|it))*"),
+        "Click what? Say the name that stands on it, for example “click Save”.",
+    ),
+    (
+        re.compile(
+            r"(?:can you |please )*(?:remind me|set (?:a |an )?(?:timer|alarm|reminder))(?: (?:to|for|at|in|about))*"
+        ),
+        "For when? Say for example “remind me in 10 minutes to call Sam”.",
+    ),
+    (
+        re.compile(
+            r"(?:can you |please )*(?:send|message|text|call|email)(?: (?:a|an|the|to|message|text|email|mail))*"
+        ),
+        "To whom, and what? Say for example “message Sam on WhatsApp that I am late”.",
+    ),
+)
+
+
+def unfinished(text: str) -> str | None:
+    """What to ask when a command does not say of what it is."""
+    if not isinstance(text, str) or len(text) > 60:
+        return None
+    s = _key(wording(text))
+    return next((ask for pattern, ask in _UNFINISHED if pattern.fullmatch(s)), None)
 
 
 # ------------------------------------------------- what the user told of themself

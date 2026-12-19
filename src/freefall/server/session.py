@@ -21,6 +21,8 @@ from .. import (
     days,
     dictation,
     draw,
+    heard,
+    hinglish,
     instant,
     lookup,
     luck,
@@ -77,6 +79,7 @@ _AGAIN = re.compile(
     re.I,
 )
 AGAIN_S = 10 * 60  # "do it again" means the last request this long
+GUESS_S = 60.0  # how long a "yes" answers "Do you mean ...?"
 DICTATED_S = 8.0  # the words before are still being typed
 MAX_MEMORY_CHARS = 2000
 
@@ -345,6 +348,9 @@ class Session:
         # Live start attempts so far: a late stop of an older Live reports its
         # end only when no newer attempt came since (live_stop, public #1374).
         self.live_starts = 0
+        self._worded: tuple[str, str] | None = None  # (a request in other words, what the user said)
+        self._guess: tuple[float, str] = (0.0, "")  # when "Do you mean ...?" was asked, and what
+        self._english: dict = {}  # task id: what its title means, where that is not English
         # Set from session.create: the app the client aims input at, if any.
         self.target_app = None
         # What the client's frames show: "screen" (the whole display, the
@@ -927,7 +933,9 @@ class Session:
                 # The client already has a live.state with the reason; keep the
                 # session open so it can retry. Direct callers (bench) still get it.
                 with suppress(LiveStartError):
-                    await self.live_start(d.get("provider"), speak=d.get("speak") is True)
+                    await self.live_start(
+                        d.get("provider"), speak=d.get("speak") is True, nameless=d.get("nameless") is True
+                    )
             case "live.stop":
                 await self.live_stop()
             case "ax.result":
@@ -1257,6 +1265,17 @@ class Session:
         # A task re-activated from the list or sent to a named provider is
         # always planned by the model.
         if routine is None and key is None and provider is None:
+            if user and (guess := self._guess_taken(text)) is not None:
+                self._in_other_words(text, guess)
+                text = guess
+            # Hindi, and Hindi mixed with English: the rest knows what it means
+            # in English.
+            if own and (english := hinglish.to_english(text)) is not None:
+                # "डाक मोट चालू करो": no app is called "daak mot".
+                if heard.sense(text) == heard.MAYBE and (found := heard.meant(text)) and found[1] <= heard.SURE:
+                    english = found[0]
+                self._in_other_words(text, english)
+                text = english
             # Browser shortcuts need the app input goes to: the target, else
             # the app the client reports in front (None when it does not say).
             jobs = own and self.does_jobs and (mode or self.mode) != "guide"
@@ -1315,6 +1334,14 @@ class Session:
                 hour = time.localtime().tm_hour
                 if (result := small_talk.reply(text, hour=hour, model=small.model)) is not None:
                     return self.start_said(text, result, mode)
+                if user and (found := self.meant(text)) is not None:
+                    meant, far = found
+                    if far > heard.SURE:
+                        return self._start_own(
+                            text, mode, lambda t: steps_run.ask_if(self, t, meant), {"question": True}
+                        )
+                    self._in_other_words(text, meant)
+                    return await self.start(meant, mode, decider=decider, user=True)
                 if (result := small_talk.of_mine(text, self.memory)) is not None:
                     return self.start_said(text, result, mode)
                 guide = (mode or self.mode) == "guide"
@@ -1323,7 +1350,9 @@ class Session:
                         return self.start_said(text, lookup.IN_GUIDE, mode)
                     return self.start_instant(text, (look,), mode, decider, user=user)
                 remark = lite.talks(text) and recipes.bare_app(text) is None  # "my calendar" is an app
-                if guide or lite.is_question(text) or remark:
+                # A model that understands more says itself whether a remark is
+                # one: "it is too loud in here".
+                if guide or lite.is_question(text) or remark and not ollama_local.in_words(small.model):
                     return self.start_question(text, small, mode)
                 return await self.start_steps(text, None, mode, decider)
         self.require_key(provider or self.cfg.provider)
@@ -1338,7 +1367,7 @@ class Session:
         except Exception:
             self.mode = previous
             raise
-        t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
+        t = self.tasks.activate(key) if key else self._new_task(text)
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
         if user:
@@ -1538,7 +1567,7 @@ class Session:
     def start_instant(self, text, steps, mode=None, decider=None, user=False):
         """Run instant commands as a task of their own (src/freefall/phrases.py)."""
         self.mode = mode or self.mode
-        t = self.tasks.add(text, activate=True)
+        t = self._new_task(text)
         if user:
             self.user_tasks.add(t.id)
         if self.telemetry:
@@ -1563,7 +1592,7 @@ class Session:
         """A task of the user that no planner runs. `work`: what to await;
         `about`: what the run log says of it."""
         self.mode = mode or self.mode
-        t = self.tasks.add(text, activate=True)
+        t = self._new_task(text)
         if not self.previewing:
             self.user_tasks.add(t.id)
         if self.telemetry:
@@ -1624,11 +1653,55 @@ class Session:
         # A scripted planner writes no text.
         return None if job and recipes.writes(job) and scripted(self.cfg.provider) else job
 
+    def _in_other_words(self, said, text):
+        """`text` stands for what the user `said`: the task keeps their words."""
+        first = self._worded[1] if self._worded and self._worded[0] == said else said
+        self._worded = (text, first)
+
+    def _new_task(self, text):
+        """The task for a request, under the words the user said it in."""
+        said = self._worded[1] if self._worded and self._worded[0] == text else text
+        self._worded = None
+        t = self.tasks.add(said, activate=True)
+        if said != text:
+            self._english[t.id] = text
+            while len(self._english) > 50:
+                self._english.pop(next(iter(self._english)))
+        return t
+
+    def reword(self, t, text):
+        """The model found out what task `t` asks for."""
+        self._english[t.id] = text
+
+    def guessed(self, text):
+        """ "Do you mean ...?" was asked: a yes within the next minute does it."""
+        self._guess = (time.monotonic(), text)
+
+    def _guess_taken(self, text):
+        """The command a "yes" stands for now, or None. Any other request
+        takes the question back."""
+        (at, guess), self._guess = self._guess, (0.0, "")
+        return guess if guess and time.monotonic() - at <= GUESS_S and small_talk.says_yes(text) else None
+
+    def wants(self, t):
+        """What a task asks for, in English: its title, unless the user said it
+        in Hindi or it was heard wrong."""
+        return self._english.get(t.id, t.title)
+
+    def meant(self, text):
+        """The command a sentence was that means nothing as it was heard, and
+        how far that is from it (heard.py); None when it sounds like none."""
+        said = self._worded[1] if self._worded and self._worded[0] == text else text
+        for words in dict.fromkeys((text, said)):
+            if (found := heard.meant(words)) is not None:
+                return found
+        return None
+
     async def small_model(self):
         """The planner, when it is a text model on this computer's Ollama and
         the client can do steps; None for every other one."""
         model = None if self.local or not self.does_jobs else ollama_local.small(self.cfg.provider)
-        if model is None or await ollama_local.sees(model, self.cfg):
+        if model is None or not ollama_local.in_words(model) and await ollama_local.sees(model, self.cfg):
             return None
         if self._small is None or self._small.model != model:
             self._small = ollama_local.OllamaLocal(model, self.cfg)
@@ -1780,7 +1853,7 @@ class Session:
             return False
         return self.owner or getattr(self.cfg, "drive_allowed", False) is True
 
-    async def live_start(self, provider=None, speak=False):
+    async def live_start(self, provider=None, speak=False, nameless=False):
         from ..live import LiveAgent, ProviderGrounder, Resolver, fallbacks, make_backend
 
         if self.live is not None or self.guard_tripped():
@@ -1791,7 +1864,7 @@ class Session:
             raise ValueError("invalid live provider")
         spec = provider or cfg.live_provider
         if split_spec(spec)[0] == "local":
-            return await self.live_start_local()  # nothing leaves this computer: allowed to every client
+            return await self.live_start_local(nameless)  # nothing leaves this computer: allowed to every client
         # The app that started the brain sends the user's Live choice; any
         # other client picks only what the brain's config allows (#957/#958).
         if provider and not self.owner:
@@ -1868,12 +1941,14 @@ class Session:
         if not self.turn_busy():
             await self.label("Listening")
 
-    async def live_start_local(self):
+    async def live_start_local(self, nameless=False):
         """Hands-free without a hosted model (live/local.py). live.state
-        follows when the speech model is loaded, or says what is missing."""
+        follows when the speech model is loaded, or says what is missing.
+        `nameless`: the user wants to be heard without saying its name."""
         from ..live.local import LocalLive
 
         self.live = LocalLive(self)
+        self.live.nameless = nameless
         self.drop_audio()
         self.audio_overflow = False
         await self.live.start()

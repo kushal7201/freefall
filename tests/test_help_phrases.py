@@ -11,7 +11,20 @@ from pathlib import Path
 import pytest
 
 import screens as S
-from freefall import days, dictation, lookup, luck, notes, phrases, recipes, small_talk, sums, text_tools, this_pc
+from freefall import (
+    days,
+    dictation,
+    hinglish,
+    lookup,
+    luck,
+    notes,
+    phrases,
+    recipes,
+    small_talk,
+    sums,
+    text_tools,
+    this_pc,
+)
 from freefall.audio.utterance import is_stop
 from freefall.brain import lite
 from freefall.server.session import _AGAIN
@@ -30,6 +43,7 @@ APPS |= dict.fromkeys(("next slide", "previous slide", "start the slideshow"), "
 
 def way(said: str) -> str:
     """How the request is carried out, in the order of Session.start."""
+    said = hinglish.to_english(said) or said
     app = APPS.get(said, "Google Chrome")
     table = S.screen(*S.YOUTUBE, app=app)
     if is_stop(said) or dictation.starts(said) or _AGAIN.match(said) or phrases.looks_it_up(said):

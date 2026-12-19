@@ -1,10 +1,16 @@
 {
-  "about": "Ollama models the app offers to download. The first one is the recommended one (the panel's Download button and the welcome page).",
+  "about": "Ollama models the app offers to download. The first one this computer has the memory for (memory, in GB) is the recommended one (the panel's Download button and the welcome page).",
   "models": [
+    {
+      "name": "gemma4:e2b-it-qat",
+      "size": "4.3 GB",
+      "memory": 14,
+      "note": "Recommended. Understands what you mean, in Hindi and many other languages too."
+    },
     {
       "name": "LiquidAI/lfm2.5-1.2b-instruct:q4_0",
       "size": "695 MB",
-      "note": "Recommended. Fast on any laptop. Answers, writes and does everyday jobs."
+      "note": "Fast on any laptop, also a small one. Does everyday jobs; understands less."
     },
     {
       "name": "qwen3-vl:4b-instruct",

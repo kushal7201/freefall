@@ -259,15 +259,40 @@ def slow() -> str:
     return "Right now:\n\n" + "\n".join(lines) + "\n\nSay “open task manager” to see more or to end a program."
 
 
-def open_windows() -> str:
-    """The apps with a window, as their titles name them."""
+def windows() -> list[tuple[str, str]]:
+    """The open windows of this PC: their titles, and the file names of their
+    programs without ".exe"."""
     if sys.platform != "win32":
-        return "I can only list open windows on Windows."
+        return []
     import ctypes
     from ctypes import wintypes
 
-    user = ctypes.windll.user32
-    titles: list[str] = []
+    user, kernel = ctypes.windll.user32, ctypes.windll.kernel32
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel.QueryFullProcessImageNameW.argtypes = (
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.LPWSTR,
+        ctypes.POINTER(wintypes.DWORD),
+    )
+    found: list[tuple[str, str]] = []
+
+    def program(window) -> str:
+        pid = wintypes.DWORD()
+        user.GetWindowThreadProcessId(window, ctypes.byref(pid))
+        process = kernel.OpenProcess(0x1000, False, pid.value)  # only its name
+        if not process:
+            return ""
+        try:
+            path, size = ctypes.create_unicode_buffer(1024), wintypes.DWORD(1024)
+            return (
+                os.path.basename(path.value)[:-4].lower()
+                if kernel.QueryFullProcessImageNameW(process, 0, path, ctypes.byref(size))
+                else ""
+            )
+        finally:
+            kernel.CloseHandle(process)
 
     @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
     def each(window, _):
@@ -282,10 +307,57 @@ def open_windows() -> str:
             text = ctypes.create_unicode_buffer(size + 1)
             user.GetWindowTextW(window, text, size + 1)
             if text.value not in ("Program Manager", "Windows Input Experience"):
-                titles.append(" ".join(text.value.split()))
+                found.append((" ".join(text.value.split()), program(window)))
         return True
 
     user.EnumWindows(each, 0)
+    return found
+
+
+# Programs that are called something else.
+_PROGRAMS = {
+    "word": "winword",
+    "microsoft word": "winword",
+    "powerpoint": "powerpnt",
+    "edge": "msedge",
+    "microsoft edge": "msedge",
+    "google chrome": "chrome",
+    "vs code": "code",
+    "vscode": "code",
+    "visual studio code": "code",
+    "file explorer": "explorer",
+    "files": "explorer",
+    "paint": "mspaint",
+    "task manager": "taskmgr",
+    "whatsapp": "whatsapp",
+    "command prompt": "cmd",
+    "settings": "systemsettings",
+}
+
+
+def has_window(name: str, among: list[tuple[str, str]] | None = None) -> tuple[str, str] | None:
+    """(title, program) of an open window of the app called `name`, or of the
+    page with that name in a browser; None when there is none."""
+    said = " ".join(re.sub(r"\s+(?:app|browser)$", "", name.lower()).split())
+    want, words = _PROGRAMS.get(said, re.sub(r"[^a-z0-9]", "", said)), set(re.findall(r"\w+", said))
+    rows = windows() if among is None else among
+    for title, program in rows:
+        if program and program == want:
+            return title, program
+    for title, program in rows:
+        # "Untitled - Notepad", "Lofi beats - YouTube - Brave"
+        if words and any(
+            words <= set(re.findall(r"\w+", part.lower())) for part in re.split(r"\s+[-–—|]\s+", title)[-3:]
+        ):
+            return title, program
+    return None
+
+
+def open_windows() -> str:
+    """The apps with a window, as their titles name them."""
+    if sys.platform != "win32":
+        return "I can only list open windows on Windows."
+    titles = [title for title, _ in windows()]
     if not titles:
         return "No window is open."
     shown = [t if len(t) <= 80 else t[:79].rstrip() + "…" for t in dict.fromkeys(titles)]

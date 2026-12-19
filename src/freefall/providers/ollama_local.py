@@ -28,8 +28,27 @@ from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
 # H) can only go back to a saved place; with the usual 512 it would read the
 # part that never changes again for every request.
 OPTIONS: dict[str, Any] = {"num_ctx": 4096, "num_batch": 64}
-KEEP_ALIVE = "30m"
-TEMPERATURE = 0.2
+# A model without one goes back to any word, and reads faster in large pieces.
+LARGE_BATCH = 256
+# How long it stays in memory unused. The large one takes most of a minute to
+# come back from a hard disk: it stays while Freefall runs, and when another
+# program needs the memory Windows puts it aside.
+KEEP_ALIVE, KEEP_LARGE = "30m", "8h"
+# A plan is short, and the likeliest one is wanted; a text may vary.
+TEMPERATURE, PLAN_TOKENS = 0.2, 128
+# Asked in words only, though they have eyes: without a graphics card a look at
+# the screen takes them a minute. Keep in step with clients/windows/src/
+# services/ollama.rs.
+_IN_WORDS = ("gemma4:e2b", "freefall/gemma4-e2b")
+
+
+def in_words(model: str) -> bool:
+    return model.lower().startswith(_IN_WORDS)
+
+
+def options(model: str) -> dict[str, Any]:
+    """How `model` is loaded: the same in every request, or it loads again."""
+    return {**OPTIONS, "num_batch": LARGE_BATCH} if in_words(model) else dict(OPTIONS)
 
 
 def root(config: Config) -> str:
@@ -87,12 +106,13 @@ class OllamaLocal:
         self._think = False  # sent until a model refuses the switch
 
     def payload(self, messages: Sequence[Message], max_tokens: int, stop: Sequence[str] = ()) -> dict[str, Any]:
+        warmth = TEMPERATURE if max_tokens > PLAN_TOKENS else 0.0
         body: dict[str, Any] = {
             "model": self.model,
             "messages": [{"role": m.role, "content": m.content} for m in messages],
             "stream": True,
-            "keep_alive": KEEP_ALIVE,
-            "options": {**OPTIONS, "temperature": TEMPERATURE, "num_predict": max_tokens},
+            "keep_alive": KEEP_LARGE if in_words(self.model) else KEEP_ALIVE,
+            "options": {**options(self.model), "temperature": warmth, "num_predict": max_tokens},
         }
         if stop:
             body["options"]["stop"] = list(stop)

@@ -15,8 +15,14 @@ the app. [APP.md](APP.md) says what the app and the engine tell each other.
 
 ## Using it
 
-- **Hold Ctrl+Win and talk**, or press **Ctrl+Alt+Space** and type. Say "hey
-  Freefall" instead with Hands-free on. **Esc twice stops everything**, from any app.
+- **Hold Ctrl+Win and talk**, or press **Ctrl+Alt+Space** and type. **Esc twice
+  stops everything**, from any app.
+- **Hands-free** listens all the time. Right after you switch it on, and after
+  every answer, just talk. Later begin with the name ("Freefall, open Notepad"),
+  so it does not act on a call or the TV; Freefall shows you what it heard when
+  the name was missing. Settings > Voice > *No name needed* turns that off.
+- **English, Hindi, or both in one sentence**: "Notepad kholo", "volume thoda kam
+  karo", "YouTube pe Arijit Singh ke gaane chalao", "paanch minute baad yaad dilana".
 - **What can I say?** in the panel lists examples; a click tries one.
 - **Four modes**, as on the Mac. *Background* (the default) works in the app you
   name and leaves your pointer alone. *Drive* uses the real mouse and keyboard
@@ -31,13 +37,33 @@ the app. [APP.md](APP.md) says what the app and the engine tell each other.
 ### The model
 
 With no model chosen, the engine uses one that is installed in
-[Ollama](https://ollama.com): `LiquidAI/lfm2.5-1.2b-instruct:q4_0` first (695 MB;
-the panel offers to download it). It runs on a laptop without a graphics card.
-A model that small does not plan clicks from a picture of the screen, so
-Freefall does not ask it to. It splits the work:
+[Ollama](https://ollama.com), the best that the computer has the memory for:
+
+- **Gemma 4 E2B** (`gemma4:e2b-it-qat`, 4.3 GB, for 14 GB of memory and more)
+  understands what is meant, in Hindi and other languages too. Of 56 requests
+  the way people say them it got 42 right, the small one 29.
+- **`LiquidAI/lfm2.5-1.2b-instruct:q4_0`** (695 MB) runs on any laptop.
+
+A computer with 12 GB takes Gemma without its eyes and ears, which Freefall does
+not use: 3.3 GB on the disk and as much in memory. Download the file
+`gemma-4-E2B_q4_0-it.gguf` of
+[google/gemma-4-E2B-it-qat-q4_0-gguf](https://huggingface.co/google/gemma-4-E2B-it-qat-q4_0-gguf),
+write `FROM .\gemma-4-E2B_q4_0-it.gguf` in a file called `Modelfile` next to it, and run
+
+```powershell
+ollama create freefall/gemma4-e2b:text -f Modelfile
+```
+
+Freefall finds it by that name. When too little memory is free as it starts, it
+takes the small one.
+
+Neither model plans clicks from a picture of the screen on a laptop without a
+graphics card, so Freefall does not ask them to. It splits the work:
 
 | You ask for | Who does it |
 |---|---|
+| anything in Hindi or Hinglish | put into English first, no model (`src/freefall/hinglish.py`); what it does not know the model reads as you said it |
+| "Clause this window", "dart mode on" | a command that was misheard and is known by its sound, no model (`heard.py`). When that is not sure, Freefall asks "Do you mean …?" first |
 | "open Notepad", "volume 30", "next tab", "set a timer" | instant commands, no model (`src/freefall/phrases.py`) |
 | "turn on dark mode", "save this as notes", "play lofi on YouTube", "tell Anna I am late on WhatsApp", "find the file budget", "open my last download", "my Wi-Fi is not working" | jobs with known steps, no model (`recipes.py`, `server/steps.py`) |
 | "subscribe to this channel", "click Save" | the control with that name on the screen, no model (`ground.py`) |
@@ -57,6 +83,29 @@ done only when the request tells to do something (`lite.acts`).
 A planner that sees the screen (a larger local model on a PC with a good
 graphics card, or a hosted one you choose and consent to in Settings > Model)
 plans anything, as on the Mac.
+
+### Listening
+
+Speech is understood on this computer. Two models are offered first, and the
+welcome page picks one by the region of the PC (Settings > Voice has the others):
+
+- **Parakeet 110M**: English.
+- **Hindi + English** (Shruti-1 by Udgam Labs, with Parakeet for the English): the
+  first choice in India. Both listen, and Freefall takes the text that is a command
+  it knows, or else the one in the language that was spoken. Hindi is written in
+  Hindi letters. Silence, coughs and typing are told from speech by Parakeet.
+
+On a laptop with two cores (Core i3-6006U), with 190 recordings of commands by
+five computer voices:
+
+| | Right thing done | Time for a request |
+|---|---|---|
+| Hindi and Hinglish, Hindi voices | 115 of 120 (Parakeet alone: 44) | 0.4 s |
+| English, the same voices | 28 of 30 (24) | 0.4 s |
+| English, Indian voices of Windows | 40 of 40 (40) | 0.2 s |
+
+Through a simulated laptop microphone with the echo of a room it is about half of
+the Hindi ones: sit close, or use a headset.
 
 Ollama is looked for in the folder set in Settings, on PATH, where its
 installer puts it, and in `\ollama` on every built-in disk. Models next to

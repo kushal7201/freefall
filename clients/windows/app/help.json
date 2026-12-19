@@ -13,6 +13,11 @@
       "say": ["open Notepad", "open Downloads", "open github.com", "open Settings", "switch to Chrome"]
     },
     {
+      "title": "Hindi aur Hinglish", "icon": "text", "instant": true,
+      "note": "The way you speak: Hindi, English, or both in one sentence. Typed in Devanagari it works too.",
+      "say": ["Notepad kholo", "YouTube pe Arijit Singh ke gaane chalao", "volume thoda kam karo", "yeh window band karo", "screenshot lo", "Delhi ka mausam kaisa hai", "paanch minute baad yaad dilana", "kitne baje hain?"]
+    },
+    {
       "title": "Change Windows settings", "icon": "apps", "instant": true,
       "note": "By the name of the setting. It opens the page and turns the switch for you.",
       "say": ["turn on dark mode", "turn on night light", "turn off Bluetooth", "open display settings", "check for updates"]
@@ -39,7 +44,7 @@
     },
     {
       "title": "Music and video", "icon": "music", "instant": true,
-      "say": ["play lofi beats on YouTube", "play some music", "play", "pause", "next song", "previous song"]
+      "say": ["play lofi beats on YouTube", "open a YouTube tutorial about Excel", "play some music", "play", "pause", "next song", "previous song"]
     },
     {
       "title": "Messages", "icon": "text", "instant": true,
@@ -77,7 +82,7 @@
     },
     {
       "title": "Windows on the screen", "icon": "apps", "instant": true,
-      "say": ["minimize this window", "maximize this window", "snap this window left", "close this window", "show the desktop"]
+      "say": ["minimize this window", "maximize this window", "snap this window left", "close this window", "close Chrome", "show the desktop"]
     },
     {
       "title": "Volume and brightness", "icon": "speaker", "instant": true,
