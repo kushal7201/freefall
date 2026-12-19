@@ -673,6 +673,8 @@ async def learned(s, t, what: str) -> None:
     """ "Remember that I am vegetarian": the app writes it down when the task
     begins, and sends its memory again."""
     await s.publish_tasks()
+    if s.mode == "dry-run":
+        return await said(s, t, f"Dry run: would remember “{instant_words.short(what)}”")
     end = time.monotonic() + LEARNS_S
     plain = " ".join(what.lower().split())
     while not (kept := any(plain in f.lower() or f.lower() in plain for f in small_talk.told(s.memory))):

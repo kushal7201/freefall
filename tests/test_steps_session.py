@@ -637,3 +637,31 @@ def test_guide_mode_says_what_it_does_not_know(monkeypatch):
             assert a.says[0].startswith("That changes from day to day") and (a.lines, calls) == ([], [])
 
     run(go())
+
+
+def test_a_request_from_history_is_told_as_a_dry_run_and_is_no_task_of_the_user(monkeypatch):
+    async def go():
+        async with pc(monkeypatch, "dry-run", config=SMALL) as app:
+            calls = small(monkeypatch, "Blue light scatters most.")
+            a = await app.ask("turn on dark mode", replay=True)
+            assert a.lines == [] and a.note.startswith("Dry run: would open Colors settings, then press")
+            b = await app.ask("remember that I use Edge", replay=True)
+            assert b.says == ["Dry run: would remember “I use Edge”"]
+            c = await app.ask("dictate", replay=True)
+            assert app.s.dictating == 0.0 and c.state in ("done", "stopped")
+            d = await app.ask("why is the sky blue?", replay=True)
+            assert d.note == "Blue light scatters most." and "Question: why is the sky blue?" in calls[-1][-1].content
+            assert app.s.user_tasks == set()
+
+    run(go())
+
+
+def test_a_replay_outside_a_dry_run_gets_none_of_the_users_shortcuts(monkeypatch):
+    async def go():
+        async with pc(monkeypatch, config=SMALL) as app:
+            small(monkeypatch, 'done "nothing"')
+            await app.s.start("turn on dark mode", user=False, preview=True)
+            assert app.s.previewing is False
+            await app.s.stop()
+
+    run(go())

@@ -141,6 +141,8 @@ const SPEECH_LEVEL: f32 = 0.18;
 const HOLD_BACK: Duration = Duration::from_millis(400);
 /// Yes counts only after the question was on screen this long.
 const THINK_FIRST: Duration = Duration::from_millis(500);
+/// What a preview says last may come after its task ended.
+const REHEARSED: Duration = Duration::from_millis(300);
 /// Hands-free stays deaf this long after a spoken reply.
 const ECHO: Duration = Duration::from_millis(400);
 /// `type` lines end where the Mac's do.
@@ -188,6 +190,11 @@ pub struct Engine<H: Host> {
     active: Option<String>,
     remembered: HashSet<String>,
     replaying: bool,
+    /// The open session only says what it would do: previews run in it,
+    /// whatever mode the user picked.
+    rehearsal: bool,
+    /// When the preview ended or was refused.
+    rehearsed: Option<Instant>,
     timers: Vec<Timer>,
     shots: VecDeque<Instant>,
     last_shot: Instant,
@@ -248,6 +255,8 @@ impl<H: Host> Engine<H> {
             active: None,
             remembered: HashSet::new(),
             replaying: false,
+            rehearsal: false,
+            rehearsed: None,
             timers: Vec::new(),
             shots: VecDeque::new(),
             last_shot: Instant::now(),
@@ -665,7 +674,7 @@ impl<H: Host> Engine<H> {
         } else {
             None
         };
-        let mode = self.s.mode;
+        let mode = self.mode();
         let opened = self.h.backends(mode, bound.as_ref()).and_then(|b| {
             let link = self.h.connect(&url)?;
             let mut cfg = ClientConfig::new("freefall-windows");
@@ -768,12 +777,31 @@ impl<H: Host> Engine<H> {
         }
     }
 
+    /// The mode of the open session.
+    fn mode(&self) -> Mode {
+        if self.rehearsal { Mode::DryRun } else { self.s.mode }
+    }
+
+    /// A session has one mode from its start to its end.
+    fn reopen(&mut self, rehearsal: bool) {
+        self.rehearsal = rehearsal;
+        self.rehearsed = None;
+        self.close_session();
+        self.open_session();
+    }
+
     /// What waited for the session goes out, in order.
     fn flush(&mut self) {
         while self.link == Link::Up
-            && let Some(r) = self.waiting.pop_front()
+            && let Some(preview) = self.waiting.front().map(is_practice)
         {
-            self.send(r);
+            let rehearsal = preview && self.s.mode != Mode::DryRun;
+            if rehearsal != self.rehearsal {
+                return self.reopen(rehearsal); // and it comes back here
+            }
+            if let Some(r) = self.waiting.pop_front() {
+                self.send(r);
+            }
         }
         if self.live && !self.live_on && self.link == Link::Up {
             self.start_live();
@@ -1015,7 +1043,7 @@ impl<H: Host> Engine<H> {
     /// A new request: whatever was stopped may run again, in the app the user
     /// is in, and the brain gets a picture of now.
     fn begin(&mut self) -> bool {
-        let drive = self.s.mode == Mode::Drive;
+        let drive = self.mode() == Mode::Drive;
         self.halted = false;
         self.with_client(|c| {
             c.reset();
@@ -1398,6 +1426,7 @@ impl<H: Host> Engine<H> {
         // Nothing follows an error about the request itself.
         if self.active.is_none() {
             self.label.clear();
+            self.rehearsed = Some(Instant::now());
         }
     }
 
@@ -1440,6 +1469,7 @@ impl<H: Host> Engine<H> {
 
     fn end_task(&mut self, id: &str, ok: bool, note: &str) {
         let Some(r) = self.tasks.get(id) else { return };
+        self.rehearsed = Some(Instant::now());
         // Instant commands note the line they ran; their last step says it better.
         let note = match note.strip_prefix("instant: ") {
             Some(_) => r.last.clone(),
@@ -1674,6 +1704,10 @@ impl<H: Host> Engine<H> {
         if self.retry.at.is_some_and(|t| now >= t) {
             self.retry.at = None;
             self.connect();
+        }
+        let over = self.rehearsed.is_some_and(|at| now.duration_since(at) >= REHEARSED);
+        if self.rehearsal && over && self.waiting.is_empty() && self.active.is_none() && self.question.is_none() {
+            self.reopen(false); // the user's own mode is back before they ask again
         }
         while let Some(i) = self.timers.iter().position(|t| now >= t.until) {
             let t = self.timers.remove(i);

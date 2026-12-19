@@ -285,6 +285,7 @@ class Session:
     def __init__(self, cfg, ws=None, task_ids=None):
         self.ws = ws
         self.local = ws is None
+        self.previewing = False  # the task that runs is a request from History, told as a dry run
         self.cfg = cfg
         self.id = "s_" + uuid.uuid4().hex
         self.clock = SessionClock()
@@ -862,7 +863,7 @@ class Session:
                     await self.make_way(d["text"])
                     # Typed by the user, unless it is a History replay: a replayed
                     # title may be model text, so it never becomes a user task.
-                    await self.start(d["text"], user=not replay)
+                    await self.start(d["text"], user=not replay, preview=replay)
             case "client.state":
                 held = d.get("held", [])
                 if not isinstance(held, list) or not all(isinstance(k, str) for k in held):
@@ -1229,14 +1230,19 @@ class Session:
             envs = self.cfg.key_envs.get(vendor) or [vendor.upper() + "_API_KEY"]
             raise MissingKey(vendor, envs[0], self.platform, in_app="open" in self.capabilities)
 
-    async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False):
+    async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False, preview=False):
         """user=True only for tasks the user started in the app (typed, spoken,
         re-activated user task): their origin is "user" and the app may
-        remember them. Live delegation, MCP clients and model-added tasks are not."""
+        remember them. Live delegation, MCP clients and model-added tasks are not.
+        preview=True: a request from History. In a dry run it is told the way
+        it would be done for the user, and it still is no task of theirs: its
+        title may be model text."""
         self.idle()
         if not text.strip():
             raise ValueError("empty task")
         self.validate_mode(mode or self.mode)
+        self.previewing = preview and (mode or self.mode) == "dry-run"
+        own = user or self.previewing
         routine = None
         if user and key is None and provider is None:
             routine = routines.match(self.routines, text)
@@ -1250,10 +1256,10 @@ class Session:
         if routine is None and key is None and provider is None:
             # Browser shortcuts need the app input goes to: the target, else
             # the app the client reports in front (None when it does not say).
-            jobs = user and self.does_jobs and (mode or self.mode) != "guide"
-            if jobs and (said := self.dictation_switch(text)) is not None:
+            jobs = own and self.does_jobs and (mode or self.mode) != "guide"
+            if jobs and user and (said := self.dictation_switch(text)) is not None:
                 return self.start_said(text, said, mode)
-            if jobs and not _AGAIN.match(text.strip()):
+            if jobs and user and not _AGAIN.match(text.strip()):
                 self._asked_last = (time.monotonic(), text)
             # Notes and lists, and what the user tells of themself. A planner
             # that sees the screen works in the app they use for that.
@@ -1275,7 +1281,7 @@ class Session:
             )
             if steps is not None:
                 return self.start_instant(text, steps, mode, decider, user=user)
-            if jobs and _AGAIN.match(text.strip()):
+            if jobs and user and _AGAIN.match(text.strip()):
                 at, last = self._asked_last
                 if not last or time.monotonic() - at > AGAIN_S:
                     return self.start_said(text, "There is nothing to do again yet.", mode)
@@ -1287,19 +1293,19 @@ class Session:
                 # small one shows where that is done.
                 if not recipes.shows(job) or await self.small_model() is not None:
                     return await self.start_steps(text, job, mode, decider)
-            if user and self.instant_can and (result := self.worked_out(text)) is not None:
+            if own and self.instant_can and (result := self.worked_out(text)) is not None:
                 return self.start_said(text, result, mode)
-            if user and self.same_computer and (fact := this_pc.match(text)) is not None:
+            if own and self.same_computer and (fact := this_pc.match(text)) is not None:
                 return self._start_own(text, mode, lambda t: steps_run.fact(self, t, fact), {"fact": fact[0]})
             # "Summarize this page": read and answered, nothing to click. Only
             # for the user: an MCP client gets no text of the user's apps.
-            if user and self.has_text and not scripted(self.cfg.provider):
+            if own and self.has_text and not scripted(self.cfg.provider):
                 language = language_name(self.cfg.stt_language) if self.cfg.stt_language else ""
                 ask = text_tools.match(text, language)
                 # "What is on my screen?": a planner that sees looks itself.
                 if ask is not None and (ask.job != "describe" or await self.small_model() is not None):
                     return self.start_text(text, ask, mode)
-            if user and (small := await self.small_model()) is not None:
+            if own and (small := await self.small_model()) is not None:
                 # It cannot follow the planner's prompt and sees no picture:
                 # it is asked in its own way (brain/lite.py). What it would
                 # make up is told or looked up instead.
@@ -1555,7 +1561,8 @@ class Session:
         `about`: what the run log says of it."""
         self.mode = mode or self.mode
         t = self.tasks.add(text, activate=True)
-        self.user_tasks.add(t.id)
+        if not self.previewing:
+            self.user_tasks.add(t.id)
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode, **about)
         self.stopped.discard(t.id)
@@ -1627,14 +1634,14 @@ class Session:
     async def start_steps(self, text, job, mode=None, decider=None):
         """Do a job step by step; `job` None: the small model says which."""
         small = await self.small_model()
-        provider = small
+        provider, user = small, not self.previewing
         if provider is None and job is not None and recipes.writes(job):
             self.require_key(self.cfg.provider)
             provider = get_provider(self.cfg.provider, self.cfg)
         return self._start_own(
             text,
             mode,
-            lambda t: steps_run.run(self, t, job, user=True, decider=decider, provider=provider),
+            lambda t: steps_run.run(self, t, job, user=user, decider=decider, provider=provider),
             {"steps": len(job or ())},
         )
 

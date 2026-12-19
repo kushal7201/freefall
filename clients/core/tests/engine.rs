@@ -847,6 +847,71 @@ fn private_mode_shares_one_open_app_or_says_what_to_do() {
     );
 }
 
+/// "Replay" in History and the preview on the first page say that nothing
+/// moves. So they run in a session that cannot act, whatever mode is set.
+#[test]
+fn a_preview_never_acts_and_the_next_request_does() {
+    let mut r = engine("preview");
+    r.ready(json!({"mode": "background"}));
+    r.app(json!({"do": "ask", "text": "close the window", "replay": true}));
+    let sent = r.until_sent("input.text.append");
+    let data = |name: &str| sent.iter().find(|(n, _)| n == name).map(|(_, d)| d.clone()).unwrap();
+    assert_eq!(data("session.create")["mode"], json!("dry-run"), "a session of its own");
+    assert_eq!(
+        (
+            data("input.text.append")["text"].clone(),
+            data("input.text.append")["replay"].clone()
+        ),
+        (json!("close the window"), json!(true))
+    );
+    assert_eq!(r.seen.brains.borrow().len(), 2);
+
+    // A session starts with this word: the preview is not over with it.
+    r.say("computer.label.updated", json!({"label": "Listening"}));
+    r.say(
+        "task.updated",
+        json!({"task_id": 1, "state": "active", "title": "close the window"}),
+    );
+    r.wait(400);
+    assert_eq!(r.seen.brains.borrow().len(), 2, "it runs still");
+    r.say(
+        "task.updated",
+        json!({"task_id": 1, "state": "done", "title": "close the window", "notes": ["would close it"]}),
+    );
+    let told = r.until_where("task", |l| l["state"] == "done");
+    assert_eq!(told["note"], json!("would close it"));
+    // When it is over the user's own mode is back before they ask again.
+    let back = r.until_sent("session.create");
+    assert_eq!(
+        back.iter().find(|(n, _)| n == "session.create").unwrap().1["mode"],
+        json!("background")
+    );
+    assert_eq!(r.seen.brains.borrow().len(), 3);
+    r.app(json!({"do": "ask", "text": "open notepad"}));
+    let sent = r.until_sent("input.text.append");
+    assert!(
+        sent.iter().all(|(n, _)| n != "session.create"),
+        "in the session that is open"
+    );
+
+    // Asked before the preview was over: the real one still acts.
+    r.app(json!({"do": "ask", "text": "scroll down", "replay": true}));
+    r.until_sent("input.text.append");
+    r.app(json!({"do": "ask", "text": "scroll down"}));
+    let sent = r.until_sent("input.text.append");
+    assert_eq!(
+        sent.iter().find(|(n, _)| n == "session.create").unwrap().1["mode"],
+        json!("background")
+    );
+
+    // In dry-run mode there is nothing to change.
+    let mut r = engine("preview-dry");
+    r.ready(json!({"mode": "dry-run"}));
+    r.app(json!({"do": "ask", "text": "scroll down", "replay": true}));
+    r.until_sent("input.text.append");
+    assert_eq!(r.seen.brains.borrow().len(), 1);
+}
+
 #[test]
 fn drawings_answers_and_timers_reach_the_app() {
     let mut r = engine("draw");
