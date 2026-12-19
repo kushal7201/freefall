@@ -47,6 +47,13 @@ $Root = (Resolve-Path -LiteralPath (Join-Path $Here "..\..\..")).Path
 $Out = Join-Path $Here "out"
 $Stage = Join-Path $Out "stage"
 
+# Where no Python is installed, "python" is a placeholder of Windows that points
+# to the Store. Say so before the long build, not as a failed check after it.
+& $HostPython -I -c "pass"
+if ($LASTEXITCODE -ne 0) {
+  throw "'$HostPython' does not run: install Python $($PythonVersion -replace '\.\d+$'), or name one with -HostPython"
+}
+
 if (Test-Path -LiteralPath $Stage) { Remove-Item -LiteralPath $Stage -Recurse -Force }
 New-Item -ItemType Directory -Force -Path (Join-Path $Stage "bin"), (Join-Path $Stage "brain") | Out-Null
 

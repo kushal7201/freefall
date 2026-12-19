@@ -27,7 +27,7 @@ def test_msi_restores_rustflags(tmp_path, original, outcome):
     client = tmp_path / "clients/target/release/freefall-windows.exe"
     client.parent.mkdir(parents=True)
     client.write_bytes(pe(["KERNEL32.dll"]))  # a client the import check passes
-    env = dict(os.environ, CARGO_OUTCOME=outcome)
+    env = dict(os.environ, CARGO_OUTCOME=outcome, HOST_PYTHON=sys.executable)
     if original is None:
         env.pop("RUSTFLAGS", None)
     else:
@@ -47,7 +47,8 @@ def test_msi_restores_rustflags(tmp_path, original, outcome):
     function Invoke-WebRequest { throw 'stopped before download' }
     $expected = @{ success = 'stopped before download'; failure = 'cargo build failed'; throw = 'cannot start cargo' }
     try {
-        & .\clients\windows\packaging\build-msi.ps1 -PythonUrl offline -PythonSha256 ('0' * 64)
+        & .\clients\windows\packaging\build-msi.ps1 -PythonUrl offline -PythonSha256 ('0' * 64) `
+            -HostPython $env:HOST_PYTHON
     } catch {
         if ($_.Exception.Message -ne $expected[$env:CARGO_OUTCOME]) { throw }
         if ($observed -notlike '*--remap-path-prefix=*=freefall*--remap-path-prefix=*=cargo*') {
@@ -58,8 +59,10 @@ def test_msi_restores_rustflags(tmp_path, original, outcome):
     }
     exit 1
     """
+    # A PC as Windows sets it up runs no scripts at all: allow them in this process only.
+    shell = [shutil.which("pwsh") or "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass"]
     subprocess.run(
-        [shutil.which("pwsh") or "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
+        [*shell, "-Command", command],
         cwd=tmp_path,
         env=env,
         timeout=30,

@@ -44,19 +44,45 @@ def test_msi_uses_literal_checkout_paths(tmp_path, checkout):
     function Invoke-WebRequest { throw 'stopped before download' }
     try {
         $script = Join-Path $env:CHECKOUT 'clients\windows\packaging\build-msi.ps1'
-        & $script -PythonUrl offline -PythonSha256 ('0' * 64)
+        & $script -PythonUrl offline -PythonSha256 ('0' * 64) -HostPython $env:HOST_PYTHON
     } catch {
         if ($_.Exception.Message -ne 'stopped before download') { throw }
         exit 0
     }
     exit 1
     """
+    # A PC as Windows sets it up runs no scripts at all: allow them in this process only.
+    shell = [shutil.which("pwsh") or "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass"]
     subprocess.run(
-        [shutil.which("pwsh") or "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
+        [*shell, "-Command", command],
         cwd=tmp_path,
-        env={**os.environ, "CHECKOUT": str(root)},
+        env={**os.environ, "CHECKOUT": str(root), "HOST_PYTHON": sys.executable},
         check=True,
         timeout=30,
     )
     assert not stale.exists()
     assert (stage / "bin" / exe.name).read_bytes() == client
+
+
+@pytest.mark.skipif(sys.platform != "win32" and not shutil.which("pwsh"), reason="needs PowerShell")
+def test_msi_asks_for_a_python_before_it_builds(tmp_path):
+    """Where none is installed, "python" is a placeholder of Windows that ends with 9009."""
+    script = tmp_path / SCRIPT
+    script.parent.mkdir(parents=True)
+    shutil.copyfile(REPO / SCRIPT, script)
+
+    command = r"""
+    $ErrorActionPreference = 'Stop'
+    function placeholder { $global:LASTEXITCODE = 9009 }
+    function cargo { throw 'built without a Python' }
+    try {
+        & .\clients\windows\packaging\build-msi.ps1 -HostPython placeholder
+    } catch {
+        if ($_.Exception.Message -notlike "'placeholder' does not run: install Python 3.*-HostPython") { throw }
+        exit 0
+    }
+    exit 1
+    """
+    shell = [shutil.which("pwsh") or "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass"]
+    subprocess.run([*shell, "-Command", command], cwd=tmp_path, check=True, timeout=30)
+    assert not (script.parent / "out").exists()
